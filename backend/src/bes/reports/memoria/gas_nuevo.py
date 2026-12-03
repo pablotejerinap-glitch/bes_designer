@@ -90,6 +90,10 @@ def _datos(d: dict) -> str:
         ("Frecuencia de diseño", f'{n(d["frecuencia_hz"], 0)} Hz'),
         ("Eficiencia del separador", f'{n(d["eta_sep"] * 100, 0)} %'),
         ("Incremento de presión en la bomba", f'{n(d["incremento_psi"], 0)} psi'),
+        ("Pérdida de carga en el tubing (paso 5)",
+         {"hagedorn_brown": "Hagedorn y Brown (elegido)",
+          "poettmann_carpenter": "Poettmann y Carpenter (elegido)"}.get(
+             d.get("metodo_perdida") or "", "Automático (Poettmann y Carpenter)")),
     ]
     return tabla(filas, ["dato", "valor"], "apar")
 

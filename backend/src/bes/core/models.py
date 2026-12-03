@@ -21,11 +21,13 @@ class IPRMethod(Enum):
 #: que ya publica DesignResult.friction_method, así que lo elegido y lo
 #: reportado se comparan sin traducir.
 #:
-#: Son TRES: una multifásica y dos monofásicas. Entre las dos monofásicas la
-#: diferencia es la viscosidad — Hazen-Williams no la contempla y
-#: Darcy-Weisbach sí—, y por debajo de 5 cp coinciden dentro del 2 %.
+#: Son CUATRO: dos multifásicas (Poettmann-Carpenter y Hagedorn-Brown) y dos
+#: monofásicas. Entre las dos monofásicas la diferencia es la viscosidad
+#: —Hazen-Williams no la contempla y Darcy-Weisbach sí—, y por debajo de 5 cp
+#: coinciden dentro del 2 %. Entre las multifásicas, Hagedorn-Brown mide el
+#: hold-up y Poettmann-Carpenter no (dic-2026, a pedido de Pablo y del tutor).
 PRESSURE_LOSS_METHODS: frozenset[str] = frozenset(
-    {"poettmann_carpenter", "hazen_williams", "darcy_weisbach"}
+    {"poettmann_carpenter", "hagedorn_brown", "hazen_williams", "darcy_weisbach"}
 )
 
 
@@ -478,9 +480,11 @@ class DesignObjectives:
             ahí porque ``gas_handling`` importa este módulo y sería circular.
             ``tests/test_gas_handling.py`` verifica que no se desincronicen.
         pressure_loss_method: Con qué correlación se calcula la **pérdida de
-            carga por fricción en el tubing**. ``"poettmann_carpenter"`` o
-            ``"hazen_williams"``; ``None`` —el default— deja que decida la
-            física, que es el comportamiento histórico.
+            carga por fricción en el tubing**. ``"poettmann_carpenter"``,
+            ``"hagedorn_brown"``, ``"hazen_williams"`` o ``"darcy_weisbach"``;
+            ``None`` —el default— deja que decida la física, que es el
+            comportamiento histórico. El método de gas paso a paso usa la misma
+            elección para recorrer el tubing (sólo admite las multifásicas).
 
             Es lo ÚNICO que el usuario elige de esta cuenta. El umbral de gas
             (``gas_fraction_pc_threshold``) sigue sin exponerse: una cosa es

@@ -96,9 +96,10 @@ User inputs (Reservoir, Fluid, WellGeometry, SurfaceConditions, DesignObjectives
     │
     ├─ bes/core/ipr.py          → Pwf at perforations (Vogel / Linear / Fetkovich)
     ├─ bes/core/pvt.py          → PVT properties at pressure/temperature (Standing, DAK, Beggs-Robinson)
-    ├─ bes/core/multiphase.py   → Poettmann & Carpenter (1952) — ÚNICA correlación multifásica
+    ├─ bes/core/multiphase.py   → Poettmann & Carpenter (default) y Hagedorn & Brown (a elección)
     │                             calculate_pip()  — pressure traverse annulus → pump depth
-    │                             calculate_discharge_pressure() — traverse tubing to surface
+    │                             calculate_discharge_pressure(method=) — traverse tubing to surface
+    ├─ bes/core/hagedorn_brown.py → H&B modificado: láminas, Griffith, σ, μ_g (ver abajo)
     ├─ bes/core/tdh.py          → calculate_tdh()  — TDH = Vertical Lift + Friction + WHP head
     │                             La fricción se calcula con Hazen-Williams o con
     │                             Poettmann-Carpenter según la fracción de gas libre
@@ -138,32 +139,65 @@ No importa ningún framework. Ver `.claude/rules/architecture.md`.
 
 `bes.api` llama a `generate_recommendations()`; el front solo renderiza. `bes.reports` genera PDF y Excel, `bes.plotting` las figuras.
 
-### Correlación multifásica única: Poettmann & Carpenter
+### Dos correlaciones multifásicas: Poettmann & Carpenter (default) y Hagedorn & Brown
 
-`bes/core/multiphase.py` implementa **solo** Poettmann & Carpenter (1952). Las
-otras tres correlaciones que tuvo el módulo (Hagedorn-Brown, Beggs-Brill,
-Duns & Ros) se retiraron: la tesis calcula todas las pérdidas de carga por P&C.
-Consecuencias:
+Desde dic-2026, **a pedido explícito de Pablo y por sugerencia del tutor**, el
+motor tiene Hagedorn y Brown modificado además de Poettmann & Carpenter. Eso
+revirtió la regla anterior («una sola correlación multifásica»). Beggs-Brill y
+Duns & Ros siguen afuera.
 
-- `pressure_traverse()` ya **no** recibe `method` ni `direction` (el sentido se
-  deduce de `depth_start`/`depth_end`).
-- `nodal_analysis.compare_methods()` y `plotting.plot_nodal_comparison()` se
-  eliminaron; `NodalRequest` perdió `method` y `compare_all`, y `NodalResponse`
-  perdió `mode` y `comparison`.
-- El módulo expone `METHOD_KEY` / `METHOD_LABEL` (en `nodal_analysis`) como
-  única fuente del nombre de la correlación.
+**Regla vigente: no agregar otra correlación** (Beggs-Brill, Orkiszewski,
+Duns & Ros…) sin que Pablo la pida explícitamente, y siempre con la fuente que
+él aporte.
 
-**No volver a agregar correlaciones** sin que Pablo lo pida explícitamente.
+- **P&C sigue siendo el default.** Si nadie elige, el comportamiento es
+  idéntico al de antes: `method=None` en `pressure_traverse()`,
+  `calculate_discharge_pressure()`, `gradiente_del_recorrido()` y
+  `complete_gas_design(pressure_loss_method=None)`. Los casos de la tesis y los
+  tests viejos no se movieron (Caso 2: 2760,50 psig, 349 etapas, igual que antes).
+- **H&B se elige** con `DesignObjectives.pressure_loss_method = "hagedorn_brown"`,
+  desde la sección «6 · Pérdida de carga» del formulario. Llega al camino
+  convencional (`tdh._friction_loss_hagedorn_brown`), al de gas por incrementos
+  (`gas_service`) y al paso a paso (`gas_paso_a_paso.gradiente_hb`, paso 5).
+- **Es H&B de verdad, no el del historial.** El `hagedorn_brown_gradient()` que
+  se retiró en `a183bc8` calculaba el hold-up con deriva de Zuber-Findlay. El
+  nuevo (`bes/core/hagedorn_brown.py`) sigue Brown y Beggs (1977) Vol. 1
+  §2.3332 y Beggs (2003) Apéndice A: N_LV, N_GV, N_D, N_L → CN_L (lámina a) →
+  H_L/ψ (lámina b) → ψ (lámina c) → H_L = ψ·(H_L/ψ), con las dos modificaciones
+  (H_L ≥ λ_L, y Griffith en flujo burbuja con el límite de Orkiszewski). Fricción
+  con Jain (Beggs ec. 3-15), ε = 0,0006 ft. Se desprecia la aceleración.
+- **Las tres láminas están digitalizadas** de Beggs (2003) Fig. 3-15, en
+  `catalogs/hagedorn_brown_charts.json`. Son lecturas por píxel, no ajustes.
+  Reproducen las tres lecturas del Ejemplo A-1 y coinciden con una segunda
+  digitalización de Brown Vol. 1 (Figs. 2.34, 2.56, 2.57) dentro de 5 % / 0,02.
+  **Estado: pendiente de verificación de Pablo contra el impreso** (regla de la
+  Fig. 4L). Lo dice el `_source`, y un test lo fija.
+- σ (Beggs ecs. 3-92 a 3-99, con una errata resuelta en la 3-94: «68» por σ_68)
+  y μ_g (Lee et al., ec. 3-90) son propiedades nuevas que sólo usa H&B.
+- Mismo híbrido que P&C en el TDH: va **sólo el término de fricción**; la
+  elevación vertical sigue con el SG del líquido.
+- El método de gas paso a paso **rechaza** Hazen-Williams y Darcy-Weisbach
+  (422): recorre un tubing con gas libre. «Automático» ahí = P&C.
 
-Consecuencia asumida y documentada: los ejemplos del libro que Brown resuelve con
-Hagedorn-Brown no se reproducen exactamente. En el **#3B** (§4.53104) la presión
-de descarga da 1120 psi contra 1300 impresos, y de ahí 175 etapas contra 209. El
-método de incrementos en sí es correcto —alimentado con los 1300 psi del libro da
-204 etapas y 26 hp—; el desvío entra íntegro por el paso 1. Ver
-`docs/EJEMPLO_3B_BROWN.md`, que también deja anotados dos defectos abiertos del
-método (el último escalón queda con el resto de la división, y sin
-`fixed_pump_model` se arman sartas de 3-4 modelos distintos que no se pueden
-construir).
+`nodal_analysis` y `pip` siguen con un único método (`METHOD_KEY` y el
+gradiente 0,433·SG del Ejemplo #1C): no se tocaron.
+
+**#3B de Brown (§4.53104)** — el libro resuelve el paso 1 con H&B y lee
+**1300 psi**. Recorrido completo de la app (`tests/test_integration.py::TestExample3BBrown`):
+
+| | Libro | P&C (default) | H&B |
+|---|---:|---:|---:|
+| Presión de descarga | 1300 psi | 1558 (+19,8 %) | **1429 (+9,9 %)** |
+| Etapas (D-40) | 209 | 239 | 223 |
+| HP | 27 | 31,7 | 29,0 |
+
+El residuo de H&B no es de la mecánica: por encima de ~700 psia la lámina da
+H_L < λ_L, manda la cota y el gradiente lo fija el PVT (Standing). Brown leyó
+los 1300 de curvas de gradiente levantadas con su propio PVT. Los «1120 psi con
+P&C» que figuraban acá eran de una versión anterior de P&C (antes de digitalizar
+la Fig. 2.36). `docs/EJEMPLO_3B_BROWN.md` deja anotados además dos defectos
+abiertos del método de incrementos (el último escalón queda con el resto de la
+división, y sin `fixed_pump_model` se arman sartas de 3-4 modelos distintos).
 
 ### Método de incrementos de presión (`bes/core/gas_handling.py`)
 
@@ -383,11 +417,15 @@ pérdida de carga en el tubing:
 | `f_g >` umbral | Poettmann-Carpenter, **solo el término de fricción** |
 
 **Pero el método ahora se puede elegir a mano.**
-`DesignObjectives.pressure_loss_method` (selector «Cálculo de pérdidas de carga
-en tubería», pestaña de objetivos) acepta `"poettmann_carpenter"`,
-`"hazen_williams"` o `None`. `None` es el default y significa «que lo decida la
-física» — la tabla de arriba. Con un método elegido a mano se usa ése, y si la
-física pedía el otro el diseño **avisa** en vez de corregir en silencio.
+`DesignObjectives.pressure_loss_method` (sección **«6 · Pérdida de carga»** del
+formulario, aparte de Objetivos desde dic-2026) acepta `"poettmann_carpenter"`,
+`"hagedorn_brown"`, `"hazen_williams"`, `"darcy_weisbach"` o `None`. `None` es
+el default y significa «que lo decida la física» — la tabla de arriba. Con un
+método elegido a mano se usa ése, y si la física pedía la otra **familia**
+(multifásica vs monofásica) el diseño **avisa** en vez de corregir en silencio.
+Elegir H&B donde la física pide P&C no es contradecirla: las dos son
+multifásicas (`tdh._MULTIFASICOS`). La elección viaja al PDF (`_METODO_PERDIDAS`),
+a las dos memorias de cálculo y a la pestaña «Pozo con gas».
 
 Elegir P&C activa además la verificación de su **envelope** —tubing de 2, 2½ o
 3 pulg (duro: 422), menos de 5 cp, RGL < 1500 scf/bbl y más de 400 bbl/d
@@ -439,7 +477,7 @@ pestaña «Fórmulas»   las dos vistas cruzadas por clave
 
 - **Se enumera sin correr nada**, que es el punto: la traza de una corrida sólo
   muestra la rama que ese pozo ejecutó. En el catálogo conviven las **cuatro**
-  maneras de llegar a la Pwf y las **dos** correlaciones de fricción.
+  maneras de llegar a la Pwf y las **cuatro** correlaciones de fricción.
 - **Clave única por variante** (`pwf_vogel_bifasico`), más `step` para agrupar
   las variantes del mismo paso conceptual (`pwf_diseno`). Antes cuatro fórmulas
   distintas compartían la clave `ipr_pwf` y no se podían enumerar.
@@ -454,9 +492,9 @@ toda clave que el motor ejecuta está declarada, y toda fórmula declarada la
 ejecuta alguien. Se verifica por AST sobre `core/*.py`, no con grep. Además
 exige glosario, cita, unidades y módulo en cada entrada.
 
-**Cobertura: 92 fórmulas en 10 temas, sin pendientes** — IPR 16, PVT 15,
-gas 14, multifásico 14, eléctrico 9, TDH 7, afinidad 6, mecánica 5,
-viscosidad 4, diseño 2. Si se agrega un tema nuevo sin instrumentar, se declara con
+**Cobertura: 135 fórmulas en 10 temas, sin pendientes** — multifásico 44
+(P&C + las 28 de Hagedorn y Brown), gas 24, IPR 16, PVT 13, TDH 9, viscosidad
+8, eléctrico 8, afinidad 6, mecánica 5, diseño 2. Si se agrega un tema nuevo sin instrumentar, se declara con
 `instrumented=False` y la pantalla lo muestra como pendiente en vez de
 esconderlo; un test avisa. **No esconder lo que falta** — un catálogo que
 aparenta completitud es peor que uno que declara su cobertura.

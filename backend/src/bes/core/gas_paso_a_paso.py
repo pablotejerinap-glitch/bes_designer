@@ -399,18 +399,201 @@ def gradiente_pc(p_man: float, t_f: float, q_liq: float, wc: float, gor: float, 
     return grad, pasos
 
 
+HB = "Brown y Beggs (1977), Vol. 1, Sección 2.3332 (págs. 113-117)"
+HB_BEGGS = "Beggs (2003), Apéndice A (págs. 191-192)"
+
+#: Correlaciones con que el paso 5 puede recorrer el tubing. Las dos son
+#: multifásicas: Hazen-Williams y Darcy-Weisbach no representan una corriente
+#: con gas libre, que es justamente el caso de este método.
+METODOS_PASO5 = {"poettmann_carpenter": "Poettmann y Carpenter", "hagedorn_brown": "Hagedorn y Brown"}
+
+
+def gradiente_hb(p_man: float, t_f: float, q_liq: float, wc: float, gor: float, api: float,
+                 gas_sg: float, water_sg: float, d_in: float) -> tuple[float, list[Paso]]:
+    """Gradiente de presión de la mezcla en un punto (Hagedorn y Brown modificado).
+
+    Mismo PVT que :func:`gradiente_pc` (paso 2a), así que las dos correlaciones
+    se comparan sobre el mismo fluido. Lo que agrega Hagedorn y Brown son las
+    propiedades que pide el hold-up —viscosidades y tensión superficial— y las
+    tres láminas. La cuenta la hace
+    :func:`bes.core.hagedorn_brown.gradiente_hagedorn_brown`; acá se publica
+    cada paso con sus números.
+    """
+    from bes.core.hagedorn_brown import (
+        GRIFFITH_VS_FT_S, P_BASE_PSIA, RUGOSIDAD_FT, gradiente_hagedorn_brown,
+        tension_superficial_agua, tension_superficial_petroleo, viscosidad_gas_lee,
+    )
+    from bes.core.pvt import water_viscosity
+    from bes.core.viscosity import dead_oil_viscosity_chart, gas_saturated_viscosity_chart
+
+    pvt, _ = paso2a_pvt(p_man, t_f, api, gas_sg, water_sg, gor)
+    rs, bo, bw, bg, z, sgo, pa = pvt["rs"], pvt["bo"], pvt["bw"], pvt["bg"], pvt["z"], pvt["sg_o"], pvt["p_abs"]
+    rho_o = (62.4 * sgo + 0.0136 * rs * gas_sg) / bo
+    rho_w = 62.4 * water_sg / bw
+    rho_l = rho_o * (1 - wc) + rho_w * wc
+    rho_g = 2.70 * gas_sg * pa / (z * (t_f + 460.0))
+    mu_od = dead_oil_viscosity_chart(api, t_f)["mu_cp"]
+    mu_o = gas_saturated_viscosity_chart(mu_od, rs)["mu_cp"]
+    mu_w = water_viscosity(t_f)
+    mu_l = mu_o * (1 - wc) + mu_w * wc
+    mu_g = viscosidad_gas_lee(gas_sg, t_f, pa, z)
+    s_o = tension_superficial_petroleo(api, t_f, pa)
+    s_w = tension_superficial_agua(t_f, pa)
+    sigma = s_o * (1 - wc) + s_w * wc
+    area = math.pi / 4 * (d_in / 12) ** 2
+    ql = q_liq * ((1 - wc) * bo + wc * bw)
+    qg = q_liq * (1 - wc) * max(gor - rs, 0.0) * bg
+    vsl = ql * 5.615 / 86400 / area
+    vsg = qg * 5.615 / 86400 / area
+    r = gradiente_hagedorn_brown(v_sl=vsl, v_sg=vsg, rho_l=rho_l, rho_g=rho_g, mu_l=mu_l, mu_g=mu_g,
+                                 sigma=sigma, d_in=d_in, p_psia=pa)
+    d_ft, vm, lam = r["d_ft"], r["v_m"], r["holdup_noslip"]
+    pasos = [
+        Paso("PVT en el punto", "Rs, Bo, Bw, z, Bg (paso 2a)", f"a {p_man:.3f} psig y {t_f:.3f} °F",
+             rs, "scf/STB (Rs)", "Pasos 2a.1 a 2a.14"),
+        Paso("Densidad del petróleo con su gas disuelto", "ρo = (62,4·γo + 0,0136·Rs·γg) / Bo",
+             f"(62,4×{sgo:.6f} + 0,0136×{rs:.4f}×{gas_sg}) / {bo:.6f}", rho_o, "lb/ft³", AH + "ec. 2-92 (pág. 97)"),
+        Paso("Densidad del agua", "ρw = 62,4·γw / Bw", f"62,4×{water_sg} / {bw:.6f}", rho_w, "lb/ft³", ""),
+        Paso("Densidad del líquido", "ρL = ρo·(1 − WC) + ρw·WC",
+             f"{rho_o:.4f}×(1 − {wc}) + {rho_w:.4f}×{wc}", rho_l, "lb/ft³",
+             "Brown y Beggs (1977), Vol. 1, ec. 2.294 (pág. 96)"),
+        Paso("Densidad del gas libre", "ρg = 2,70·γg·P_abs / (z·(T + 460))",
+             f"2,70×{gas_sg}×{pa:.3f} / ({z:.5f}×{t_f + 460:.2f})", rho_g, "lb/ft³",
+             AH + "ec. 2-17 (pág. 41), con Ma = 28,96·γg y R = 10,73"),
+        Paso("Viscosidad del petróleo muerto", "μod = Fig. 4L(2) en °API y T", f"{api} °API, {t_f:.2f} °F",
+             mu_od, "cp", B2 + "Apéndice 4L, Fig. 4L(2)"),
+        Paso("Viscosidad del petróleo con gas disuelto", "μo = Fig. 4L(1) en μod y Rs",
+             f"μod = {mu_od:.4f} cp, Rs = {rs:.3f} scf/STB", mu_o, "cp", B2 + "Apéndice 4L, Fig. 4L(1)"),
+        Paso("Viscosidad del agua", "μw = exp(1,003 − 1,479×10⁻²·T + 1,982×10⁻⁵·T²)", f"T = {t_f:.2f} °F",
+             mu_w, "cp", "Beggs (2003), ec. 3-89 (pág. 80)"),
+        Paso("Viscosidad del líquido", "μL = μo·(1 − WC) + μw·WC",
+             f"{mu_o:.4f}×(1 − {wc}) + {mu_w:.4f}×{wc}", mu_l, "cp",
+             "Brown y Beggs (1977), Vol. 1, ec. 2.295 (pág. 96)"),
+        Paso("Viscosidad del gas (Lee et al.)", "μg = A·10⁻⁴·exp(B·ρg^C), ρg en g/cm³",
+             f"γg = {gas_sg}, T = {t_f + 460:.2f} °R, P = {pa:.3f} psia, z = {z:.5f}", mu_g, "cp",
+             "Beggs (2003), ecs. 3-90 y 3-91 (págs. 80-81)"),
+        Paso("Tensión superficial gas-petróleo", "σo = (1 − 0,024·P^0,45)·σT, σT entre σ68 y σ100",
+             f"°API = {api}, T = {t_f:.2f} °F, P = {pa:.3f} psia", s_o, "dyn/cm",
+             "Beggs (2003), ecs. 3-92 a 3-96 (págs. 80-81)"),
+        Paso("Tensión superficial gas-agua", "σw = σ74 − (T − 74)·(σ74 − σ280)/206",
+             f"T = {t_f:.2f} °F, P = {pa:.3f} psia", s_w, "dyn/cm", "Beggs (2003), ecs. 3-97 a 3-99 (pág. 81)"),
+        Paso("Tensión superficial del líquido", "σL = σo·(1 − WC) + σw·WC",
+             f"{s_o:.4f}×(1 − {wc}) + {s_w:.4f}×{wc}", sigma, "dyn/cm",
+             "Brown y Beggs (1977), Vol. 1, ec. 2.296 (pág. 96)"),
+        Paso("Área de flujo", "A = π/4·(d/12)²", f"π/4 × ({d_in}/12)²", area, "ft²", ""),
+        Paso("Caudal de líquido en el punto", "q_l = q·[(1 − WC)·Bo + WC·Bw]",
+             f"{q_liq}×[(1 − {wc})×{bo:.6f} + {wc}×{bw:.6f}]", ql, "bbl/d", TK + "ec. 4.22 (pág. 168)"),
+        Paso("Caudal de gas libre en el punto", "q_g = q·(1 − WC)·(GOR − Rs)·Bg",
+             f"{q_liq}×(1 − {wc})×({gor:.4f} − {rs:.4f})×{bg:.8f}", qg, "bbl/d", TK + "ec. 4.15 (pág. 166)"),
+        Paso("Velocidad superficial del líquido", "v_sl = q_l·5,615 / 86 400 / A",
+             f"{ql:.3f}×5,615 / 86 400 / {area:.6f}", vsl, "ft/s", TK + "ec. 4.17 (pág. 167)"),
+        Paso("Velocidad superficial del gas", "v_sg = q_g·5,615 / 86 400 / A",
+             f"{qg:.3f}×5,615 / 86 400 / {area:.6f}", vsg, "ft/s", TK + "ec. 4.17 (pág. 167)"),
+        Paso("Velocidad de la mezcla", "v_m = v_sl + v_sg", f"{vsl:.5f} + {vsg:.5f}", vm, "ft/s", HB_BEGGS),
+        Paso("Fracción de líquido sin resbalamiento", "λL = v_sl / v_m", f"{vsl:.5f} / {vm:.5f}", lam, "—",
+             HB_BEGGS),
+        Paso("Límite burbuja-tapón (Orkiszewski)", "L_B = máx(1,071 − 0,2218·v_m²/d ; 0,13)",
+             f"1,071 − 0,2218×{vm:.5f}² / {d_ft:.5f}  →  v_sg/v_m = {vsg / vm:.5f}"
+             + (" < L_B: flujo burbuja (Griffith)" if r["regimen"] == "burbuja"
+                else " ≥ L_B: Hagedorn y Brown"),
+             r["lb"], "—", "Brown y Beggs (1977), Vol. 1, ec. 2.345 (pág. 131)"),
+    ]
+    if r["regimen"] == "burbuja":
+        hg = 1.0 - r["holdup"]
+        pasos += [
+            Paso("Fracción de gas (Griffith)", "Hg = ½·[1 + v_m/v_s − √((1 + v_m/v_s)² − 4·v_sg/v_s)]",
+                 f"v_m = {vm:.5f}, v_sg = {vsg:.5f}, v_s = {GRIFFITH_VS_FT_S}", hg, "—",
+                 "Brown y Beggs (1977), Vol. 1, ec. 2.348 (pág. 131)"),
+            Paso("Hold-up de líquido", "HL = 1 − Hg", f"1 − {hg:.5f}", r["holdup"], "—", ""),
+            Paso("Densidad de la mezcla con resbalamiento", "ρs = ρL·HL + ρg·(1 − HL)",
+                 f"{rho_l:.4f}×{r['holdup']:.5f} + {rho_g:.5f}×(1 − {r['holdup']:.5f})", r["rho_s"], "lb/ft³",
+                 "Brown y Beggs (1977), Vol. 1, ec. 2.349 (pág. 131)"),
+            Paso("Velocidad real del líquido", "v_L = v_sl / HL", f"{vsl:.5f} / {r['holdup']:.5f}",
+                 r["v_liquido"], "ft/s", "Brown y Beggs (1977), Vol. 1, ec. 2.351 (pág. 131)"),
+            Paso("Número de Reynolds del líquido", "N_Re = 1488·ρL·d·v_L / μL",
+                 f"1488×{rho_l:.4f}×{d_ft:.5f}×{r['v_liquido']:.5f} / {mu_l:.4f}", r["reynolds"], "—",
+                 "Brown y Beggs (1977), Vol. 1, ec. 2.352 (pág. 131)"),
+        ]
+    else:
+        pasos += [
+            Paso("Número de velocidad del líquido", "N_LV = 1,938·v_sl·(ρL/σ)^0,25",
+                 f"1,938×{vsl:.5f}×({rho_l:.4f}/{sigma:.4f})^0,25", r["n_lv"], "—", HB + ", ec. 2.313"),
+            Paso("Número de velocidad del gas", "N_GV = 1,938·v_sg·(ρL/σ)^0,25",
+                 f"1,938×{vsg:.5f}×({rho_l:.4f}/{sigma:.4f})^0,25", r["n_gv"], "—", HB + ", ec. 2.314"),
+            Paso("Número de diámetro", "N_D = 120,872·d·(ρL/σ)^0,5",
+                 f"120,872×{d_ft:.5f}×({rho_l:.4f}/{sigma:.4f})^0,5", r["n_d"], "—", HB + ", ec. 2.315"),
+            Paso("Número de viscosidad del líquido", "N_L = 0,15726·μL·(1/(ρL·σ³))^0,25",
+                 f"0,15726×{mu_l:.4f}×(1/({rho_l:.4f}×{sigma:.4f}³))^0,25", r["n_l"], "—", HB + ", ec. 2.316"),
+            Paso("Coeficiente del número de viscosidad (lámina a)", "CN_L = Fig. 3-15(a) en N_L",
+                 f"N_L = {r['n_l']:.5f}" + (" (fuera de la lámina: extremo)" if any(
+                     s.startswith("CN_L") for s in r["fuera_de_lamina"]) else ""),
+                 r["cnl"], "—", "Beggs (2003), Fig. 3-15(a) (pág. 85) = Brown Vol. 1, Fig. 2.56"),
+            Paso("Abscisa de la lámina de hold-up", "X_H = (N_LV/N_GV^0,575)·(P/Pa)^0,10·CN_L/N_D",
+                 f"({r['n_lv']:.4f}/{r['n_gv']:.4f}^0,575)×({pa:.3f}/{P_BASE_PSIA})^0,10×{r['cnl']:.6f}/{r['n_d']:.4f}",
+                 r["x_h"], "—", HB_BEGGS + ", paso 3"),
+            Paso("Factor de hold-up (lámina b)", "HL/ψ = Fig. 3-15(b) en X_H",
+                 f"X_H = {r['x_h']:.4e}" + (" (fuera de la lámina: extremo)" if any(
+                     s.startswith("H_L") for s in r["fuera_de_lamina"]) else ""),
+                 r["hl_psi"], "—", "Beggs (2003), Fig. 3-15(b) (pág. 85) = Brown Vol. 1, Fig. 2.34"),
+            Paso("Abscisa de la lámina de corrección", "X_ψ = N_GV·N_L^0,380 / N_D^2,14",
+                 f"{r['n_gv']:.4f}×{r['n_l']:.5f}^0,380 / {r['n_d']:.4f}^2,14", r["x_psi"], "—",
+                 HB_BEGGS + ", paso 5"),
+            Paso("Factor de corrección secundario (lámina c)", "ψ = Fig. 3-15(c) en X_ψ",
+                 f"X_ψ = {r['x_psi']:.5f}" + (" (fuera de la lámina: extremo)" if any(
+                     s.startswith("ψ") for s in r["fuera_de_lamina"]) else ""),
+                 r["psi"], "—", "Beggs (2003), Fig. 3-15(c) (pág. 85) = Brown Vol. 1, Fig. 2.57"),
+            Paso("Hold-up de líquido", "HL = máx(ψ·(HL/ψ) ; λL)",
+                 f"máx({r['psi']:.4f}×{r['hl_psi']:.5f} ; {lam:.5f})"
+                 + (" → manda λL" if r["holdup_acotado"] else ""),
+                 r["holdup"], "—", HB_BEGGS + ", paso 7; cota HL ≥ λL: Brown Vol. 1, pág. 114"),
+            Paso("Densidad de la mezcla con resbalamiento", "ρs = ρL·HL + ρg·(1 − HL)",
+                 f"{rho_l:.4f}×{r['holdup']:.5f} + {rho_g:.5f}×(1 − {r['holdup']:.5f})", r["rho_s"], "lb/ft³",
+                 HB + ", ec. 2.31"),
+            Paso("Densidad de la mezcla sin resbalamiento", "ρn = ρL·λL + ρg·(1 − λL)",
+                 f"{rho_l:.4f}×{lam:.5f} + {rho_g:.5f}×(1 − {lam:.5f})", r["rho_n"], "lb/ft³", HB_BEGGS),
+            Paso("Viscosidad de la mezcla", "μs = μL^HL · μg^(1 − HL)",
+                 f"{mu_l:.4f}^{r['holdup']:.5f} × {mu_g:.5f}^(1 − {r['holdup']:.5f})", r["mu_s"], "cp",
+                 "Brown y Beggs (1977), Vol. 1, ec. 2.299 (pág. 96)"),
+            Paso("Número de Reynolds bifásico", "N_Re = 1488·ρn·v_m·d / μs",
+                 f"1488×{r['rho_n']:.4f}×{vm:.5f}×{d_ft:.5f} / {r['mu_s']:.5f}", r["reynolds"], "—", HB_BEGGS),
+        ]
+    pasos += [
+        Paso("Factor de fricción de Moody (Jain)", "1/√f = 1,14 − 2·log(ε/d + 21,25/N_Re^0,9); laminar f = 64/N_Re",
+             f"ε = {RUGOSIDAD_FT} ft, ε/d = {RUGOSIDAD_FT / d_ft:.6f}, N_Re = {r['reynolds']:.1f}",
+             r["friction_factor"], "—", "Beggs (2003), ec. 3-15 y ε recomendado (pág. 61)"),
+        Paso("Gradiente por elevación", "(dP/dz)_elev = ρs / 144", f"{r['rho_s']:.4f} / 144", r["gravity"],
+             "psi/ft", "Beggs (2003), ec. A-1 (pág. 191)"),
+        (Paso("Gradiente por fricción (Griffith)", "(dP/dz)_fric = f·ρL·v_L² / (2·g_c·d·144)",
+              f"{r['friction_factor']:.6f}×{rho_l:.4f}×{r['v_liquido']:.5f}² / (2×32,174×{d_ft:.5f}×144)",
+              r["friction"], "psi/ft", "Brown y Beggs (1977), Vol. 1, ec. 2.350 (pág. 131)")
+         if r["regimen"] == "burbuja" else
+         Paso("Gradiente por fricción", "(dP/dz)_fric = f·ρn²·v_m² / (2·g_c·d·ρs·144)",
+              f"{r['friction_factor']:.6f}×{r['rho_n']:.4f}²×{vm:.5f}² / (2×32,174×{d_ft:.5f}×{r['rho_s']:.4f}×144)",
+              r["friction"], "psi/ft", "Beggs (2003), ec. A-1 con ρf = ρn²/ρs (pág. 191)")),
+        Paso("Gradiente total", "dP/dz = (dP/dz)_elev + (dP/dz)_fric",
+             f"{r['gravity']:.6f} + {r['friction']:.7f}", r["total"], "psi/ft", "Beggs (2003), ec. A-1 (pág. 191)"),
+    ]
+    return r["total"], pasos
+
+
 def paso5_descarga(p_boca: float, t_boca: float, t_bomba: float, d_bomba: float, q_liq: float,
                    wc: float, gor_bomba: float, api: float, gas_sg: float, water_sg: float,
-                   d_tubing_in: float, n: int = N_TRAMOS_TUBING) -> tuple[dict, list[Paso]]:
+                   d_tubing_in: float, n: int = N_TRAMOS_TUBING,
+                   metodo: str = "poettmann_carpenter") -> tuple[dict, list[Paso]]:
     """Recorre el tubing de la boca a la descarga en ``n`` tramos.
 
     La descarga se toma a la MISMA profundidad que la admisión (separación 0 ft),
     como Brown Vol. 2b, Fig. 4.56A (pág. 75).
 
-    En cada tramo: presión y temperatura del punto medio, gradiente de
-    Poettmann y Carpenter, y P_(i+1) = P_i + (dP/dz)·Δz. El punto medio se
-    itera hasta converger porque el gradiente depende de la presión que se busca.
+    En cada tramo: presión y temperatura del punto medio, gradiente de la
+    correlación elegida (``metodo``: Poettmann y Carpenter, el default, o
+    Hagedorn y Brown) y P_(i+1) = P_i + (dP/dz)·Δz. El punto medio se itera
+    hasta converger porque el gradiente depende de la presión que se busca.
     """
+    if metodo not in METODOS_PASO5:
+        raise ValueError(f"El paso 5 recorre el tubing con una correlación multifásica "
+                         f"({', '.join(METODOS_PASO5.values())}); se pidió {metodo!r}.")
+    gradiente = gradiente_hb if metodo == "hagedorn_brown" else gradiente_pc
     dz = d_bomba / n
     p = p_boca
     tramos = []
@@ -423,7 +606,7 @@ def paso5_descarga(p_boca: float, t_boca: float, t_bomba: float, d_bomba: float,
         p_sig = p
         for _ in range(MAX_ITER):
             p_m = 0.5 * (p + p_sig)
-            g, det = gradiente_pc(p_m, t_m, q_liq, wc, gor_bomba, api, gas_sg, water_sg, d_tubing_in)
+            g, det = gradiente(p_m, t_m, q_liq, wc, gor_bomba, api, gas_sg, water_sg, d_tubing_in)
             p_calc = p + g * dz
             listo = abs(p_calc - p_sig) < TOL_PSI
             p_sig = p_calc
@@ -436,6 +619,8 @@ def paso5_descarga(p_boca: float, t_boca: float, t_bomba: float, d_bomba: float,
                        "grad": g, "dp": g * dz, "p1": p_sig})
         p = p_sig
     pasos = [
+        Paso("Correlación del recorrido", "elegida en «Pérdida de carga»", METODOS_PASO5[metodo], None, "",
+             HB if metodo == "hagedorn_brown" else PC),
         Paso("GOR que sube por el tubing", "GOR_tubing = GOR_bomba (paso 4c.6)", f"{gor_bomba:.4f}",
              gor_bomba, "scf/STB", "Paso 4c.6"),
         Paso("Profundidad de la descarga", "D_desc = D_bomba (misma que la admisión)", f"{d_bomba}",
@@ -456,7 +641,7 @@ def paso5_descarga(p_boca: float, t_boca: float, t_bomba: float, d_bomba: float,
              f"{p_boca} + {sum(t['dp'] for t in tramos):.3f}", p, "psig",
              B2 + "Sección 4.53102, paso 2 (pág. 74)"),
     ]
-    return {"p_descarga": p, "tramos": tramos}, pasos
+    return {"p_descarga": p, "tramos": tramos, "metodo": metodo}, pasos
 
 
 # --------------------------------------------------------------------------
@@ -983,9 +1168,24 @@ def calcular(pr: float, pb: float, pwf_ensayo: float, q_ensayo: float, q_objetiv
              eta_sep: float = ETA_SEPARADOR, casing_id: float | None = None,
              frecuencia_hz: float | None = None, catalog_manager=None,
              incremento_psi: float = INCREMENTO_PSI, desviacion_max: float = 0.0,
-             usa_vsd: bool = False
+             usa_vsd: bool = False, metodo_perdida: str | None = None
              ) -> tuple[dict, list[tuple[str, list[Paso]]]]:
-    """Corre los pasos aprobados en orden y devuelve (resultados, pasos por bloque)."""
+    """Corre los pasos aprobados en orden y devuelve (resultados, pasos por bloque).
+
+    ``metodo_perdida`` es la elección de la pestaña «Pérdida de carga»
+    (``DesignObjectives.pressure_loss_method``) y gobierna el recorrido del
+    tubing del paso 5. ``None`` —Automático— deja Poettmann y Carpenter, que es
+    lo que el método usó siempre. Las monofásicas se rechazan: este método
+    existe porque hay gas libre.
+    """
+    if metodo_perdida is None:
+        metodo_perdida = "poettmann_carpenter"
+    if metodo_perdida not in METODOS_PASO5:
+        raise ValueError(
+            "El método de gas paso a paso recorre el tubing con una correlación multifásica: "
+            "Poettmann y Carpenter o Hagedorn y Brown. Hazen-Williams y Darcy-Weisbach son "
+            "monofásicas y no representan una corriente con gas libre. Elegí una multifásica o "
+            "«Automático» en la pestaña «Pérdida de carga».")
     bloques: list[tuple[str, list[Paso]]] = []
     pwf, p1 = paso1_ipr_vogel(pr, pb, pwf_ensayo, q_ensayo, q_objetivo)
     bloques.append(("1. IPR: presión de fondo fluyente", p1))
@@ -1011,8 +1211,9 @@ def calcular(pr: float, pb: float, pwf_ensayo: float, q_ensayo: float, q_objetiv
            "pvt_adm": pvt_a, "mezcla_adm": mez_a, "succion": suc}
     if p_boca is not None and d_tubing_in is not None:
         des, p5 = paso5_descarga(p_boca, t_boca, t_adm, d_bomba, q_objetivo, wc, suc["gor_bomba"],
-                                 api, gas_sg, water_sg, d_tubing_in)
-        bloques.append((f"5. Presión de descarga (recorrido por el tubing en {len(des['tramos'])} tramos)", p5))
+                                 api, gas_sg, water_sg, d_tubing_in, metodo=metodo_perdida)
+        bloques.append((f"5. Presión de descarga (recorrido por el tubing en {len(des['tramos'])} tramos, "
+                        f"{METODOS_PASO5[metodo_perdida]})", p5))
         res["descarga"] = des
         if casing_id is not None and frecuencia_hz is not None and catalog_manager is not None:
             gb = suc["gor_bomba"]; pd = des["p_descarga"]

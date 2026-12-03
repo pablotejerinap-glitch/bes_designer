@@ -216,8 +216,8 @@ Balance de masa sobre 1 STB de líquido total de superficie; SG de mezcla = ρ_m
 ## 3. Flujo multifásico — Poettmann & Carpenter (1952)
 Archivo: [backend/src/bes/core/multiphase.py](../backend/src/bes/core/multiphase.py)
 
-Es la **única** correlación multifásica del simulador: todas las pérdidas de
-carga se calculan por Poettmann & Carpenter.
+Es la correlación multifásica **por defecto**. Desde dic-2026 hay una segunda,
+Hagedorn y Brown (§3b), que se elige a mano en la sección «6 · Pérdida de carga».
 
 ### 3.1 Velocidades superficiales — `_superficial_velocities()`
 Área de flujo: $A = \frac{\pi}{4}(d/12)^2$ [ft²]. Los caudales de superficie se
@@ -261,6 +261,72 @@ bajando: $P_{i+1} = P_i + \frac{dP}{dz}\,dz$. Temperatura lineal con la profundi
 abajo por el tubing hasta la profundidad de la bomba. Ambas siguen Brown
 Vol. 2b, §4.532.
 
+`pressure_traverse()`, `calculate_discharge_pressure()` y
+`gradiente_del_recorrido()` reciben `method`: `None` (default, P&C con gas libre
+y monofásico sin él), `"poettmann_carpenter"` o `"hagedorn_brown"`.
+
+---
+
+## 3b. Flujo multifásico — Hagedorn y Brown modificado
+Archivos: [core/hagedorn_brown.py](../backend/src/bes/core/hagedorn_brown.py)
+(la cuenta) y [core/multiphase.py](../backend/src/bes/core/multiphase.py)
+(`hagedorn_brown_components()`, el PVT del punto).
+
+Fuentes: Brown y Beggs (1977) Vol. 1, §2.3332 (págs. 113-117) y §2.3334
+(Griffith, pág. 131); Beggs (2003), págs. 60-61, 80-81, 84-87 y Apéndice A
+(Ejemplo A-1, págs. 191-192). A diferencia de P&C, **mide el hold-up**: el gas
+resbala por el líquido y la columna pesa más que la mezcla homogénea.
+
+### 3b.1 Propiedades del líquido (Brown Vol. 1, ecs. 2.294-2.296)
+$$\rho_L = \rho_o F_o + \rho_w F_w,\quad \mu_L = \mu_o F_o + \mu_w F_w,\quad \sigma_L = \sigma_o F_o + \sigma_w F_w$$
+con $F_o = 1 - WC$, $F_w = WC$. $\mu_o$ de las láminas 4L; $\mu_w$ de Brill y
+Beggs (ec. 3-89).
+
+**Tensión superficial** (Beggs ecs. 3-92 a 3-99):
+$\sigma_{68} = 39 - 0.2571\,API$, $\sigma_{100} = 37.5 - 0.2571\,API$, interpolada
+en T; $\sigma_o = (1 - 0.024\,p^{0.45})\,\sigma_T$, mínimo 1 dyn/cm.
+$\sigma_{w,74} = 75 - 1.108\,p^{0.349}$, $\sigma_{w,280} = 53 - 0.1048\,p^{0.637}$,
+interpolada en T. *Errata del impreso:* la ec. 3-94 escribe «68 −» donde va
+$\sigma_{68}$.
+
+**Viscosidad del gas** (Lee et al., Beggs ec. 3-90):
+$\mu_g = A\cdot10^{-4}\exp(B\rho_g^C)$, $A = (9.4+0.02M)T^{1.5}/(209+19M+T)$,
+$B = 3.5 + 0.01M + 986/T$, $C = 2.4 - 0.2B$, $\rho_g = 0.0433\,\gamma_g p/(zT)$
+[g/cm³], T en °R, $M = 28.97\gamma_g$.
+
+### 3b.2 Régimen: ¿flujo burbuja? (Orkiszewski, Brown ec. 2.345)
+$$L_B = \max\!\left(1.071 - 0.2218\,\frac{v_m^2}{d},\ 0.13\right)$$
+Si $v_{sg}/v_m < L_B$ → **Griffith** (§3b.5). Si no → láminas de H&B.
+
+### 3b.3 Números adimensionales (unidades de campo, Beggs pág. 191)
+$$N_{LV} = 1.938\,v_{sL}\,(\rho_L/\sigma)^{0.25},\quad N_{GV} = 1.938\,v_{sg}\,(\rho_L/\sigma)^{0.25}$$
+$$N_D = 120.872\,d\,(\rho_L/\sigma)^{0.5},\quad N_L = 0.15726\,\mu_L\,(1/(\rho_L\sigma^3))^{0.25}$$
+
+### 3b.4 Hold-up — las tres láminas (Beggs Fig. 3-15 = Brown Figs. 2.56, 2.34, 2.57)
+1. $CN_L$ = lámina (a) en $N_L$ (log-log).
+2. $X_H = \dfrac{N_{LV}}{N_{GV}^{0.575}}\left(\dfrac{p}{p_a}\right)^{0.10}\dfrac{CN_L}{N_D}$, $p_a$ = 14,7 psia → $H_L/\psi$ = lámina (b).
+3. $X_\psi = N_{GV}\,N_L^{0.380}/N_D^{2.14}$ → $\psi$ = lámina (c) ($\psi = 1$ por debajo de 0,0113).
+4. $H_L = \max(\psi\cdot H_L/\psi,\ \lambda_L)$ — primera modificación (Brown pág. 114).
+
+Las láminas están digitalizadas en `catalogs/hagedorn_brown_charts.json`
+(lecturas por píxel, **pendientes de verificación de Pablo**). Fuera del rango
+impreso se toma el extremo y se avisa.
+
+### 3b.5 Griffith (flujo burbuja, Brown ecs. 2.348-2.352)
+$$H_g = \tfrac12\left[1 + \frac{v_m}{v_s} - \sqrt{\left(1+\frac{v_m}{v_s}\right)^2 - \frac{4v_{sg}}{v_s}}\right],\quad v_s = 0.8\ \text{ft/s}$$
+$v_L = v_{sL}/H_L$, $N_{Re} = 1488\,\rho_L d v_L/\mu_L$, $(dP/dz)_f = f\rho_L v_L^2/(2g_c d)$.
+
+### 3b.6 Gradiente (Beggs ec. A-1)
+$$\rho_s = \rho_L H_L + \rho_g(1-H_L),\quad \rho_n = \rho_L\lambda_L + \rho_g(1-\lambda_L),\quad \mu_s = \mu_L^{H_L}\mu_g^{1-H_L}$$
+$$N_{Re} = \frac{1488\,\rho_n v_m d}{\mu_s},\qquad \frac{1}{\sqrt f} = 1.14 - 2\log\!\left(\frac{\varepsilon}{d} + \frac{21.25}{N_{Re}^{0.9}}\right)\ (\text{Jain, ec. 3-15}),\ \varepsilon = 0.0006\ \text{ft}$$
+$$\frac{dP}{dz} = \frac{\rho_s\sin\theta}{144} + \frac{f\,\rho_n^2\,v_m^2}{2\,g_c\,d\,\rho_s\cdot144}\ [\text{psi/ft}]$$
+Laminar ($N_{Re}$ < 2100): $f = 64/N_{Re}$. Se desprecia la aceleración (Brown
+pág. 117: sólo pesa con GOR > 3000 scf/bbl).
+
+**Validación:** Ejemplo A-1 de Beggs → 0,2670 psi/ft contra 0,269 impresos
+(−0,8 %). #3B de Brown → 1429 psi contra 1300 (+9,9 %; P&C da 1558).
+Ver `tests/test_hagedorn_brown.py` y `tests/test_integration.py`.
+
 ---
 
 ## 4. TDH — Total Dynamic Head
@@ -289,7 +355,11 @@ ejemplos impresos de Brown lo fijan en 1.0, ya que el libro los resuelve como
 monofásicos.
 
 Con un método elegido a mano se usa ése y el umbral no interviene. Si la
-elección contradice a la física, el diseño sale con un aviso.
+elección contradice a la física, el diseño sale con un aviso. Los métodos
+elegibles son cuatro: Hazen-Williams, Darcy-Weisbach, Poettmann-Carpenter y
+Hagedorn-Brown. Con H&B el TDH toma, igual que con P&C, **sólo el término de
+fricción** del gradiente, integrado en 30 tramos desde el cabezal
+(`tdh._friction_loss_hagedorn_brown`, fórmula `friccion_hb`).
 
 ### 4.2b Envelope de Poettmann-Carpenter
 

@@ -149,6 +149,9 @@ export function GasPasoAPaso({ inputs, autoRunToken = 0 }: { inputs: DesignInput
               ["GOR en la bomba [scf/STB]", fmt(Number(r.gor_bomba), 3)],
               ["Gas libre en la bomba [%]", fmt(Number(r.gas_libre_bomba) * 100, 2)],
               ["Presión de descarga [psig]", r.p_descarga == null ? "—" : fmt(Number(r.p_descarga), 2)],
+              ["Pérdida de carga en el tubing",
+               r.metodo_perdida === "hagedorn_brown" ? "Hagedorn y Brown"
+                 : r.metodo_perdida === "poettmann_carpenter" ? "Poettmann y Carpenter" : "—"],
               ["Bomba", `${r.bomba} a ${fmt(Number(r.frecuencia_hz), 0)} Hz`],
               ["Etapas", r.etapas == null ? "—" : `${r.etapas} (Σ = ${fmt(Number(r.etapas_exactas), 2)})`],
               ["Potencia al eje [hp]", r.hp == null ? "—" : fmt(Number(r.hp), 2)],

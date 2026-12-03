@@ -374,12 +374,36 @@ Las constantes viven en `bes/core/gas_handling.py`
 
 Son dos cosas distintas y sólo una es del usuario.
 
-**El método sí se elige** (`DesignObjectives.pressure_loss_method`, selector
-«Cálculo de pérdidas de carga en tubería»): `"poettmann_carpenter"`,
-`"hazen_williams"` o vacío. **Vacío es el default y significa «que lo decida la
-física»**, que es el comportamiento histórico. Si la elección contradice a la
-física, se respeta la elección y **se avisa** — corregirla en silencio
-escondería que el resultado no es el que la física pide.
+**El método sí se elige** (`DesignObjectives.pressure_loss_method`, sección
+«6 · Pérdida de carga» del formulario): `"poettmann_carpenter"`,
+`"hagedorn_brown"`, `"hazen_williams"`, `"darcy_weisbach"` o vacío. **Vacío es
+el default y significa «que lo decida la física»**, que es el comportamiento
+histórico. Si la elección contradice a la física —una monofásica con gas libre,
+o una multifásica sin él— se respeta la elección y **se avisa**: corregirla en
+silencio escondería que el resultado no es el que la física pide. Entre las dos
+multifásicas no hay contradicción posible: la física decide «con gas o sin
+gas», no «P&C o H&B».
+
+En la pestaña «Pozo con gas» (método paso a paso) la misma elección gobierna el
+recorrido del tubing del paso 5. Sólo admite las multifásicas: Hazen-Williams y
+Darcy-Weisbach devuelven 422, y «Automático» es Poettmann y Carpenter.
+
+### Correlaciones multifásicas: P&C y Hagedorn & Brown — no agregar otras
+
+Hasta nov-2026 la regla era «una sola correlación multifásica (P&C)». **Pablo la
+revirtió en dic-2026, a sugerencia del tutor**, para usar Hagedorn y Brown en el
+pozo con gas. La regla vigente:
+
+- **P&C sigue siendo el default.** Con `method=None` nada se mueve.
+- **H&B es Hagedorn y Brown modificado tal como lo presentan Brown y Beggs (1977)
+  Vol. 1 §2.3332 y Beggs (2003) Apéndice A** (`bes/core/hagedorn_brown.py`). No
+  la versión del historial (`a183bc8`), que calculaba el hold-up con Zuber-Findlay.
+- Las tres láminas (CN_L, H_L/ψ, ψ) son **lecturas digitalizadas** de Beggs (2003)
+  Fig. 3-15 en `catalogs/hagedorn_brown_charts.json`, **pendientes de
+  verificación de Pablo** contra el impreso. No reemplazarlas por ajustes
+  polinómicos de fuera del proyecto.
+- **No agregar otra correlación** (Beggs-Brill, Orkiszewski, Duns & Ros…) sin
+  que Pablo la pida y aporte la fuente.
 
 **`gas_fraction_pc_threshold` NO se pide por pantalla ni por la API.** Es el
 corte con que el programa elige solo cuando el usuario no eligió: por encima del

@@ -354,7 +354,9 @@ def run_gas_design_complete(
     Raises:
         ValueError: Si ninguna bomba del catálogo completa el aparejo.
     """
-    from bes.core.multiphase import calculate_discharge_pressure, calculate_pip
+    from bes.core.multiphase import (
+        METODOS_MULTIFASICOS, calculate_discharge_pressure, calculate_pip,
+    )
     from bes.core.pump_design import operating_frequency
     from bes.core.tdh import calculate_tdh
     from bes.recommender.pump_selector import assemble_design
@@ -439,6 +441,10 @@ def run_gas_design_complete(
         fluid=fluido_tubing, tubing_id=well.tubing_id, pump_depth=depth,
         wellhead_pressure=surface.wellhead_pressure_required,
         target_rate=target, t_pump=t_pump, t_wellhead=well.wellhead_temp,
+        # La correlación elegida en «Pérdida de carga», si es multifásica. Una
+        # monofásica no sirve para recorrer un tubing con gas: queda el default.
+        method=(objectives.pressure_loss_method
+                if objectives.pressure_loss_method in METODOS_MULTIFASICOS else None),
     )
     if p_discharge <= pip:
         raise ValueError(

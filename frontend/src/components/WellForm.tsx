@@ -5,7 +5,9 @@ import {
   Divider,
   Grid,
   NumberInput,
+  Radio,
   Select,
+  Stack,
   Switch,
   Text,
 } from "@mantine/core";
@@ -143,9 +145,51 @@ const IPR_OPTIONS: { value: IPRMethod; label: string }[] = [
  *  backend va a rechazar con 422. */
 const PC_TUBING_OD = [2.375, 2.875, 3.5];
 
-const PRESSURE_LOSS_OPTIONS: { value: PressureLossMethod; label: string }[] = [
-  { value: "poettmann_carpenter", label: "Poettmann & Carpenter (multifásico)" },
-  { value: "hazen_williams", label: "Hazen-Williams (monofásico)" },
+/** Opciones de la sección «Pérdida de carga». `"auto"` viaja como `null`: que
+ *  lo decida la física, que es lo que hacía el programa antes de que esto se
+ *  pudiera elegir. Cada rango sale de la fuente que se cita, no de criterio
+ *  propio: P&C de los apuntes de cátedra (el mismo envelope que verifica
+ *  `multiphase.poettmann_carpenter_applicability`), H&B de Brown Vol. 1. */
+const PRESSURE_LOSS_OPTIONS: {
+  value: PressureLossMethod | "auto";
+  label: string;
+  validez: string;
+}[] = [
+  {
+    value: "auto",
+    label: "Automático (lo decide la física)",
+    validez:
+      "Con más de 1 % de gas libre en la admisión, Poettmann y Carpenter; sin gas, " +
+      "Hazen-Williams (μ ≤ 5 cp) o Darcy-Weisbach (μ > 5 cp). En «Pozo con gas»: Poettmann y Carpenter.",
+  },
+  {
+    value: "hazen_williams",
+    label: "Hazen-Williams (monofásico)",
+    validez:
+      "Líquido sin gas libre, poco viscoso (≤ 5 cp) y en régimen turbulento: se estableció con agua. " +
+      "No sirve para «Pozo con gas».",
+  },
+  {
+    value: "darcy_weisbach",
+    label: "Darcy-Weisbach (monofásico)",
+    validez:
+      "Líquido sin gas libre, cualquier viscosidad; sigue también el régimen laminar (f = 64/Re). " +
+      "No sirve para «Pozo con gas».",
+  },
+  {
+    value: "poettmann_carpenter",
+    label: "Poettmann y Carpenter (multifásico)",
+    validez:
+      "Tubing de 2, 2½ y 3 pulg · μo < 5 cp · RGL < 1500 scf/bbl · q > 400 bbl/d. " +
+      "Mezcla homogénea, sin resbalamiento.",
+  },
+  {
+    value: "hagedorn_brown",
+    label: "Hagedorn y Brown (multifásico)",
+    validez:
+      "Mide el hold-up: el gas resbala y la columna pesa lo que pesa. Levantada con tubing de 1 a 2½ pulg " +
+      "nominal y viscosidades de 0,86 a 110 cp (Brown Vol. 1, pág. 113 y Fig. 2.34).",
+  },
 ];
 
 const DRIVE_OPTIONS: { value: DriveMechanism; label: string }[] = [
@@ -666,26 +710,6 @@ export function WellForm({ value, onChange }: Props) {
         <Accordion.Control>5 · Objetivos</Accordion.Control>
         <Accordion.Panel>
           {numGrid("objectives", OBJECTIVES_NUM)}
-          {/* La correlación de pérdida de carga. Vacío = la decide la fracción
-              de gas libre en la admisión, que es lo que hacía el programa
-              antes de que esto se pudiera elegir. El umbral de gas sigue sin
-              exponerse: se elige el método, no el corte. */}
-          <Select
-            mt="sm"
-            label="Cálculo de pérdidas de carga en tubería"
-            description={
-              objectives.pressure_loss_method === "poettmann_carpenter"
-                ? "Aplicable a tubing de 2, 2½ y 3 pulg · μo < 5 cp · RGL < 1500 scf/bbl · q > 400 bbl/d"
-                : "Vacío: la elige la fracción de gas libre en la admisión"
-            }
-            data={PRESSURE_LOSS_OPTIONS}
-            value={objectives.pressure_loss_method ?? null}
-            placeholder="Automático (según gas libre)"
-            clearable
-            onChange={(v) =>
-              setRaw("objectives", "pressure_loss_method", v as PressureLossMethod | null)
-            }
-          />
           <Switch
             mt="xs"
             label="Usar variador (VSD)"
@@ -710,6 +734,33 @@ export function WellForm({ value, onChange }: Props) {
               hideControls
             />
           )}
+        </Accordion.Panel>
+      </Accordion.Item>
+
+      {/* Sección aparte desde dic-2026 (antes era un selector dentro de
+          Objetivos). Vale para el diseño convencional y para «Pozo con gas»,
+          y viaja a la memoria de cálculo y al PDF. El umbral de gas sigue sin
+          exponerse: se elige el método, no el corte. */}
+      <Accordion.Item value="pressure_loss">
+        <Accordion.Control>6 · Pérdida de carga</Accordion.Control>
+        <Accordion.Panel>
+          <Radio.Group
+            label="Correlación para la pérdida de carga en el tubing"
+            value={objectives.pressure_loss_method ?? "auto"}
+            onChange={(v) =>
+              setRaw(
+                "objectives",
+                "pressure_loss_method",
+                v === "auto" ? null : (v as PressureLossMethod),
+              )
+            }
+          >
+            <Stack gap="sm" mt="xs">
+              {PRESSURE_LOSS_OPTIONS.map((o) => (
+                <Radio key={o.value} value={o.value} label={o.label} description={o.validez} />
+              ))}
+            </Stack>
+          </Radio.Group>
         </Accordion.Panel>
       </Accordion.Item>
     </Accordion>

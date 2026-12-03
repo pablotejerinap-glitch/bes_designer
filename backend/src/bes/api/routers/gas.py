@@ -250,7 +250,8 @@ def _paso_a_paso(req: GasPasoAPasoRequest, catalog) -> tuple[dict, dict]:
         d_pwf=w.perforations_bottom, d_bomba=d_bomba, p_boca=s.wellhead_pressure_required,
         d_tubing_in=w.tubing_id, eta_sep=req.eta_separador, casing_id=w.casing_id,
         frecuencia_hz=hz, incremento_psi=req.increment_psi,
-        desviacion_max=w.deviation_max or 0.0, usa_vsd=bool(o.use_vsd))
+        desviacion_max=w.deviation_max or 0.0, usa_vsd=bool(o.use_vsd),
+        metodo_perdida=o.pressure_loss_method)
     try:
         res, bloques = G.calcular(catalog_manager=catalog, **datos)
     except (NotImplementedError, ValueError) as exc:
@@ -272,6 +273,7 @@ def _paso_a_paso(req: GasPasoAPasoRequest, catalog) -> tuple[dict, dict]:
             "pwf": res["pwf"], "pip": res["pip"], "t_admision": res["t_adm"],
             "gor_bomba": res["succion"]["gor_bomba"], "gas_libre_bomba": res["succion"]["f_bomba"],
             "p_descarga": (res.get("descarga") or {}).get("p_descarga"),
+            "metodo_perdida": (res.get("descarga") or {}).get("metodo"),
             "bomba": f"{sel.get('fabricante', '')} {sel.get('modelo', '')}".strip(),
             "frecuencia_hz": hz, "etapas": inc.get("etapas"), "etapas_exactas": inc.get("etapas_exactas"),
             "hp": inc.get("hp"),

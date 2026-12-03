@@ -62,15 +62,20 @@ def recorrido(fila: dict, fl, pipe_id: float, d0: float, d1: float, p0: float, t
               n: int) -> list[dict]:
     """Mismo lazo que ``bes.core.multiphase.pressure_traverse`` (3 pasadas por
     tramo, PVT en el punto medio), guardando el detalle de cada tramo."""
-    from bes.core.multiphase import gradiente_del_recorrido
+    from bes.core.multiphase import METODOS_MULTIFASICOS, gradiente_del_recorrido
     q = fila["pozo"]["objectives"]["target_flow_rate"]
+    # La correlación que eligió el usuario, si es multifásica: es la misma que
+    # usó el diseño para la presión de descarga (gas_service).
+    elegido = fila["pozo"]["objectives"].get("pressure_loss_method")
+    metodo = elegido if elegido in METODOS_MULTIFASICOS else None
     dz = abs(d1 - d0) / n; sube = d1 < d0; p = p0; filas = []
     for i in range(n):
         za = d0 + (d1 - d0) * i / n; zb = d0 + (d1 - d0) * (i + 1) / n
         zm = 0.5 * (za + zb); tm = t0 + (zm - d0) / (d1 - d0 + 1e-12) * (t1 - t0)
         pm = p
         for _ in range(3):
-            g, dg = gradiente_del_recorrido(q_liq=q, fluid=fl, p=max(pm, 14.7), t=tm, pipe_id=pipe_id, angle=90.0)
+            g, dg = gradiente_del_recorrido(q_liq=q, fluid=fl, p=max(pm, 14.7), t=tm, pipe_id=pipe_id,
+                                            angle=90.0, method=metodo)
             p_sig = p - g * dz if sube else p + g * dz
             pm = 0.5 * (p + max(p_sig, 14.7))
         p_sig = max(p_sig, 14.7)

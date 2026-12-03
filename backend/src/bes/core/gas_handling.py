@@ -3082,8 +3082,13 @@ def complete_gas_design(
     wellhead_pressure: float = 100.0,
     apply_deterioration: bool = False,
     fixed_pump_model: str | None = None,
+    pressure_loss_method: str | None = None,
 ) -> dict:
     """Diseño de gas completo, de punta a punta (Brown §4.53103, Ejemplo 3).
+
+    ``pressure_loss_method`` elige la correlación del recorrido por el tubing
+    (``"hagedorn_brown"`` o ``"poettmann_carpenter"``); ``None`` deja el
+    comportamiento de siempre. Brown resuelve el #3B con Hagedorn y Brown.
 
     Los pasos, en orden:
 
@@ -3140,6 +3145,7 @@ def complete_gas_design(
         target_rate=target_rate,
         t_pump=t_pump,
         t_wellhead=well.wellhead_temp,
+        method=pressure_loss_method,
     )
 
     # Sanity: discharge must exceed intake

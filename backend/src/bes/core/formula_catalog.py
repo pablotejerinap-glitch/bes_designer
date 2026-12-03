@@ -82,7 +82,7 @@ TOPICS: tuple[Topic, ...] = (
         "Rs, Bo, Bg, Bw, z y viscosidades según presión y temperatura.",
     ),
     Topic(
-        "multifasico", "Flujo multifásico — Poettmann & Carpenter",
+        "multifasico", "Flujo multifásico — Poettmann & Carpenter y Hagedorn & Brown",
         "Gradiente de presión en tubing y anular; PIP y presión de descarga.",
     ),
     Topic(
@@ -481,6 +481,25 @@ _ENTRIES: tuple[FormulaSpec, ...] = (
              "representa la columna, y sumar el término de gravedad de P&C la "
              "contaría dos veces. Se integra en 30 tramos desde el cabezal "
              "porque el gas se expande y carga la fricción hacia el tope.",
+    ),
+    FormulaSpec(
+        key="friccion_hb", topic="tdh", step="friccion",
+        label="Pérdida por fricción en el tubing (Hagedorn y Brown)",
+        expression="H_fric = (dP/dz)_fricción · L · 2.31 / SG", units="ft",
+        symbols={
+            "(dP/dz)_fricción": "Término de fricción del gradiente de Hagedorn "
+                                "y Brown, promedio del recorrido [psi/ft]",
+            "L": "Longitud de tubería [ft]",
+            "SG": "Gravedad específica del líquido producido [-]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, §2.3332 (págs. 113-117); "
+                  "Beggs (2003), Apéndice A (pág. 191)",
+        module="bes.core.tdh",
+        note="Mismo híbrido que con Poettmann-Carpenter: va al TDH SOLO el "
+             "término de fricción, porque la elevación vertical ya representa "
+             "la columna con el SG del líquido. Se integra en 30 tramos desde "
+             "el cabezal. El perfil de presión del tubing sí usa el gradiente "
+             "completo (elevación con H_L + fricción).",
     ),
     FormulaSpec(
         key="wellhead_head", topic="tdh", step="cabeza_superficie",
@@ -1201,6 +1220,386 @@ _ENTRIES: tuple[FormulaSpec, ...] = (
         note="Es el gradiente que se integra a lo largo del pozo para obtener "
              "el PIP y la presión de descarga. En un pozo vertical la gravedad "
              "aporta casi todo: la fricción rara vez pasa del 5 %.",
+    ),
+
+    # ----------------------------------------------- Hagedorn y Brown -----
+    FormulaSpec(
+        key="hb_densidad_liquido", topic="multifasico", step="hb_propiedades",
+        label="Densidad del líquido (petróleo + agua)",
+        expression="ρ_L = ρ_o · F_o + ρ_w · F_w", units="lb/ft³",
+        symbols={
+            "ρ_o": "Densidad del petróleo con su gas disuelto [lb/ft³]",
+            "ρ_w": "Densidad del agua [lb/ft³]",
+            "F_o": "Fracción de petróleo = 1 − WC [-]",
+            "F_w": "Fracción de agua = WC [-]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, §2.2552, ec. 2.294 (pág. 96)",
+        module="bes.core.multiphase",
+    ),
+    FormulaSpec(
+        key="hb_viscosidad_liquido", topic="multifasico", step="hb_propiedades",
+        label="Viscosidad del líquido (petróleo + agua)",
+        expression="μ_L = μ_o · F_o + μ_w · F_w", units="cp",
+        symbols={
+            "μ_o": "Viscosidad del petróleo vivo, láminas 4L de Brown [cp]",
+            "μ_w": "Viscosidad del agua, Brill y Beggs [cp]",
+            "F_o": "Fracción de petróleo = 1 − WC [-]",
+            "F_w": "Fracción de agua = WC [-]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, §2.2552, ec. 2.295 (pág. 96)",
+        module="bes.core.multiphase",
+    ),
+    FormulaSpec(
+        key="hb_tension_petroleo", topic="multifasico", step="hb_propiedades",
+        label="Tensión superficial gas-petróleo",
+        expression="σ_o = (1 − 0,024 · p^0,45) · σ_T", units="dyn/cm",
+        symbols={
+            "p": "Presión del punto [psia]",
+            "σ_T": "Tensión del crudo muerto a la temperatura del punto: "
+                   "σ_68 = 39 − 0,2571·API, σ_100 = 37,5 − 0,2571·API, "
+                   "interpolada linealmente entre 68 y 100 °F [dyn/cm]",
+        },
+        reference="Beggs (2003), ecs. 3-92 a 3-96 (págs. 80-81), ajuste de "
+                  "Baker y Swerdloff",
+        module="bes.core.hagedorn_brown",
+        note="Errata del impreso: la ec. 3-94 escribe «σ_T = 68 − …» donde va "
+             "σ_68. Fuera de 68-100 °F se toma el extremo, y el resultado se "
+             "acota a 1 dyn/cm (Beggs, pág. 81).",
+    ),
+    FormulaSpec(
+        key="hb_tension_agua", topic="multifasico", step="hb_propiedades",
+        label="Tensión superficial gas-agua",
+        expression="σ_w = σ_74 − (T − 74) · (σ_74 − σ_280) / 206", units="dyn/cm",
+        symbols={
+            "T": "Temperatura del punto [°F]",
+            "σ_74": "75 − 1,108·p^0,349 [dyn/cm]",
+            "σ_280": "53 − 0,1048·p^0,637 [dyn/cm]",
+        },
+        reference="Beggs (2003), ecs. 3-97 a 3-99 (pág. 81)",
+        module="bes.core.hagedorn_brown",
+        note="Fuera de 74-280 °F se toma el extremo.",
+    ),
+    FormulaSpec(
+        key="hb_tension_liquido", topic="multifasico", step="hb_propiedades",
+        label="Tensión superficial del líquido",
+        expression="σ_L = σ_o · F_o + σ_w · F_w", units="dyn/cm",
+        symbols={
+            "σ_o": "Tensión gas-petróleo [dyn/cm]",
+            "σ_w": "Tensión gas-agua [dyn/cm]",
+            "F_o": "Fracción de petróleo = 1 − WC [-]",
+            "F_w": "Fracción de agua = WC [-]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, §2.2552, ec. 2.296 (pág. 96)",
+        module="bes.core.multiphase",
+    ),
+    FormulaSpec(
+        key="hb_viscosidad_gas", topic="multifasico", step="hb_propiedades",
+        label="Viscosidad del gas (Lee et al.)",
+        expression="μ_g = A · 10⁻⁴ · exp(B · ρ_g^C)", units="cp",
+        symbols={
+            "A": "(9,4 + 0,02·M)·T^1,5 / (209 + 19·M + T), T en °R [-]",
+            "B": "3,5 + 0,01·M + 986/T [-]",
+            "C": "2,4 − 0,2·B [-]",
+            "ρ_g": "0,0433·γ_g·p / (z·T) [g/cm³]",
+        },
+        reference="Beggs (2003), ecs. 3-90 y 3-91 (págs. 80-81)",
+        module="bes.core.hagedorn_brown",
+        note="M = 28,97·γ_g. En Hagedorn y Brown sólo entra en el Reynolds "
+             "bifásico, elevada a (1 − H_L).",
+    ),
+    FormulaSpec(
+        key="hb_limite_burbuja", topic="multifasico", step="hb_regimen",
+        label="Límite burbuja-tapón de Orkiszewski",
+        expression="L_B = máx(1,071 − 0,2218 · v_m² / d ; 0,13)", units="-",
+        symbols={
+            "v_m": "Velocidad de la mezcla [ft/s]",
+            "d": "Diámetro interno [ft]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.345 (pág. 131)",
+        module="bes.core.hagedorn_brown",
+        note="El flujo es burbuja si v_sg/v_m < L_B, y entonces el hold-up y "
+             "la fricción salen de Griffith (modificación de Brown Vol. 1, "
+             "pág. 114).",
+    ),
+    FormulaSpec(
+        key="hb_n_lv", topic="multifasico", step="hb_adimensionales",
+        label="Número de velocidad del líquido",
+        expression="N_LV = 1,938 · v_sL · (ρ_L/σ)^0,25", units="-",
+        symbols={
+            "v_sL": "Velocidad superficial del líquido [ft/s]",
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "σ": "Tensión superficial [dyn/cm]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.313 (pág. 113); Beggs "
+                  "(2003), pág. 191",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_n_gv", topic="multifasico", step="hb_adimensionales",
+        label="Número de velocidad del gas",
+        expression="N_GV = 1,938 · v_sg · (ρ_L/σ)^0,25", units="-",
+        symbols={
+            "v_sg": "Velocidad superficial del gas [ft/s]",
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "σ": "Tensión superficial [dyn/cm]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.314 (pág. 113); Beggs "
+                  "(2003), pág. 191",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_n_d", topic="multifasico", step="hb_adimensionales",
+        label="Número de diámetro",
+        expression="N_D = 120,872 · d · (ρ_L/σ)^0,5", units="-",
+        symbols={
+            "d": "Diámetro interno [ft]",
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "σ": "Tensión superficial [dyn/cm]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.315 (pág. 113); Beggs "
+                  "(2003), pág. 191",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_n_l", topic="multifasico", step="hb_adimensionales",
+        label="Número de viscosidad del líquido",
+        expression="N_L = 0,15726 · μ_L · (1 / (ρ_L · σ³))^0,25", units="-",
+        symbols={
+            "μ_L": "Viscosidad del líquido [cp]",
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "σ": "Tensión superficial [dyn/cm]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.316 (pág. 113); Beggs "
+                  "(2003), pág. 191",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_cnl", topic="multifasico", step="hb_holdup",
+        label="Coeficiente del número de viscosidad (lámina a)",
+        expression="CN_L = Fig. 3-15(a) leída con N_L", units="-",
+        symbols={"N_L": "Número de viscosidad del líquido [-]"},
+        reference="Beggs (2003), Fig. 3-15(a) (pág. 85) = Brown y Beggs (1977) "
+                  "Vol. 1, Fig. 2.56 (pág. 114)",
+        module="bes.core.hagedorn_brown",
+        note="Lámina digitalizada (catalogs/hagedorn_brown_charts.json), "
+             "interpolada en log-log. Fuera del rango impreso se toma el "
+             "extremo y se avisa.",
+    ),
+    FormulaSpec(
+        key="hb_x_h", topic="multifasico", step="hb_holdup",
+        label="Abscisa de la lámina de hold-up",
+        expression="X_H = (N_LV / N_GV^0,575) · (p/p_a)^0,10 · CN_L / N_D",
+        units="-",
+        symbols={
+            "N_LV": "Número de velocidad del líquido [-]",
+            "N_GV": "Número de velocidad del gas [-]",
+            "p": "Presión del punto [psia]",
+            "p_a": "Presión base = 14,7 psia",
+            "CN_L": "Coeficiente del número de viscosidad [-]",
+            "N_D": "Número de diámetro [-]",
+        },
+        reference="Beggs (2003), pág. 192, paso 3; Brown y Beggs (1977) Vol. 1, "
+                  "Fig. 2.34 (pág. 104)",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_hl_psi", topic="multifasico", step="hb_holdup",
+        label="Factor de hold-up (lámina b)",
+        expression="H_L/ψ = Fig. 3-15(b) leída con X_H", units="-",
+        symbols={"X_H": "Abscisa de la lámina de hold-up [-]"},
+        reference="Beggs (2003), Fig. 3-15(b) (pág. 85) = Brown y Beggs (1977) "
+                  "Vol. 1, Fig. 2.34 (pág. 104)",
+        module="bes.core.hagedorn_brown",
+        note="Lámina digitalizada, abscisa logarítmica. Fuera del rango "
+             "impreso (2,3×10⁻⁶ a 5,7×10⁻³) se toma el extremo y se avisa.",
+    ),
+    FormulaSpec(
+        key="hb_x_psi", topic="multifasico", step="hb_holdup",
+        label="Abscisa de la lámina de corrección secundaria",
+        expression="X_ψ = N_GV · N_L^0,380 / N_D^2,14", units="-",
+        symbols={
+            "N_GV": "Número de velocidad del gas [-]",
+            "N_L": "Número de viscosidad del líquido [-]",
+            "N_D": "Número de diámetro [-]",
+        },
+        reference="Beggs (2003), pág. 192, paso 5; Brown y Beggs (1977) Vol. 1, "
+                  "Fig. 2.57 (pág. 114)",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_psi", topic="multifasico", step="hb_holdup",
+        label="Factor de corrección secundario (lámina c)",
+        expression="ψ = Fig. 3-15(c) leída con X_ψ", units="-",
+        symbols={"X_ψ": "Abscisa de la lámina de corrección secundaria [-]"},
+        reference="Beggs (2003), Fig. 3-15(c) (pág. 85) = Brown y Beggs (1977) "
+                  "Vol. 1, Fig. 2.57 (pág. 114)",
+        module="bes.core.hagedorn_brown",
+        note="Por debajo de X_ψ = 0,0113 la curva está sobre ψ = 1,0, que es "
+             "el caso más común (Brown, pág. 114).",
+    ),
+    FormulaSpec(
+        key="hb_holdup", topic="multifasico", step="hb_holdup",
+        label="Hold-up de líquido",
+        expression="H_L = máx(ψ · (H_L/ψ) ; λ_L)", units="-",
+        symbols={
+            "ψ": "Factor de corrección secundario [-]",
+            "H_L/ψ": "Factor de hold-up de la lámina (b) [-]",
+            "λ_L": "Fracción de líquido sin resbalamiento [-]",
+        },
+        reference="Beggs (2003), pág. 192, paso 7; la cota H_L ≥ λ_L es la "
+                  "primera modificación (Brown y Beggs 1977, Vol. 1, pág. 114)",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_griffith_holdup", topic="multifasico", step="hb_holdup",
+        label="Fracción de gas en flujo burbuja (Griffith)",
+        expression="H_g = ½ · [1 + v_m/v_s − √((1 + v_m/v_s)² − 4 · v_sg/v_s)]",
+        units="-",
+        symbols={
+            "v_m": "Velocidad de la mezcla [ft/s]",
+            "v_sg": "Velocidad superficial del gas [ft/s]",
+            "v_s": "Velocidad de resbalamiento de las burbujas = 0,8 ft/s",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.348 (pág. 131)",
+        module="bes.core.hagedorn_brown",
+        note="H_L = 1 − H_g. Se usa sólo en flujo burbuja (v_sg/v_m < L_B).",
+    ),
+    FormulaSpec(
+        key="hb_densidad_resbalamiento", topic="multifasico", step="hb_gradiente",
+        label="Densidad de la mezcla con resbalamiento",
+        expression="ρ_s = ρ_L · H_L + ρ_g · (1 − H_L)", units="lb/ft³",
+        symbols={
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "ρ_g": "Densidad del gas [lb/ft³]",
+            "H_L": "Hold-up de líquido [-]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.31 (pág. 113); Beggs "
+                  "(2003), pág. 191",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_densidad_sin_resbalamiento", topic="multifasico",
+        step="hb_gradiente",
+        label="Densidad de la mezcla sin resbalamiento",
+        expression="ρ_n = ρ_L · λ_L + ρ_g · (1 − λ_L)", units="lb/ft³",
+        symbols={
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "ρ_g": "Densidad del gas [lb/ft³]",
+            "λ_L": "Fracción de líquido sin resbalamiento [-]",
+        },
+        reference="Beggs (2003), pág. 191",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_viscosidad_mezcla", topic="multifasico", step="hb_gradiente",
+        label="Viscosidad de la mezcla",
+        expression="μ_s = μ_L^H_L · μ_g^(1 − H_L)", units="cp",
+        symbols={
+            "μ_L": "Viscosidad del líquido [cp]",
+            "μ_g": "Viscosidad del gas [cp]",
+            "H_L": "Hold-up de líquido [-]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.299 (pág. 96); Beggs "
+                  "(2003), pág. 191",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_reynolds", topic="multifasico", step="hb_gradiente",
+        label="Número de Reynolds bifásico",
+        expression="N_Re = 1488 · ρ_n · v_m · d / μ_s", units="-",
+        symbols={
+            "ρ_n": "Densidad sin resbalamiento [lb/ft³]",
+            "v_m": "Velocidad de la mezcla [ft/s]",
+            "d": "Diámetro interno [ft]",
+            "μ_s": "Viscosidad de la mezcla [cp]",
+        },
+        reference="Beggs (2003), pág. 191 (= Brown y Beggs 1977, Vol. 1, "
+                  "ec. 2.36, pág. 113)",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_griffith_reynolds", topic="multifasico", step="hb_gradiente",
+        label="Número de Reynolds del líquido (flujo burbuja)",
+        expression="N_Re = 1488 · ρ_L · d · v_L / μ_L", units="-",
+        symbols={
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "d": "Diámetro interno [ft]",
+            "v_L": "Velocidad real del líquido = v_sL / H_L [ft/s]",
+            "μ_L": "Viscosidad del líquido [cp]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ecs. 2.351 y 2.352 (pág. 131)",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_factor_friccion", topic="multifasico", step="hb_gradiente",
+        label="Factor de fricción de Moody (Jain)",
+        expression="1/√f = 1,14 − 2 · log(ε/d + 21,25 / N_Re^0,9)", units="-",
+        symbols={
+            "ε": "Rugosidad absoluta = 0,0006 ft",
+            "d": "Diámetro interno [ft]",
+            "N_Re": "Número de Reynolds [-]",
+        },
+        reference="Beggs (2003), ec. 3-15 y ε recomendado (pág. 61)",
+        module="bes.core.hagedorn_brown",
+        note="Con N_Re < 2100 el flujo es laminar y f = 64/N_Re (Beggs, pág. "
+             "60). Jain queda dentro de ±1 % de Colebrook.",
+    ),
+    FormulaSpec(
+        key="hb_gradiente_elevacion", topic="multifasico", step="hb_gradiente",
+        label="Gradiente por elevación (con resbalamiento)",
+        expression="(dP/dz)_elev = ρ_s · sen θ / 144", units="psi/ft",
+        symbols={
+            "ρ_s": "Densidad con resbalamiento [lb/ft³]",
+            "θ": "Inclinación respecto de la horizontal [°]",
+        },
+        reference="Beggs (2003), ec. A-1 (pág. 191)",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_gradiente_friccion", topic="multifasico", step="hb_gradiente",
+        label="Gradiente por fricción",
+        expression="(dP/dz)_fric = f · ρ_n² · v_m² / (2 · g_c · d · ρ_s · 144)",
+        units="psi/ft",
+        symbols={
+            "f": "Factor de fricción de Moody [-]",
+            "ρ_n": "Densidad sin resbalamiento [lb/ft³]",
+            "v_m": "Velocidad de la mezcla [ft/s]",
+            "g_c": "32,174 lbm·ft/(lbf·s²)",
+            "d": "Diámetro interno [ft]",
+            "ρ_s": "Densidad con resbalamiento [lb/ft³]",
+        },
+        reference="Beggs (2003), ec. A-1 con ρ_f = ρ_n²/ρ_s (pág. 191); "
+                  "equivale a la ec. 2.35 de Brown y Beggs (1977), Vol. 1",
+        module="bes.core.hagedorn_brown",
+        note="Se desprecia la aceleración, como en el Ejemplo A-1 de Beggs: "
+             "Brown (Vol. 1, pág. 117) la recomienda sólo con GOR > 3000 "
+             "scf/bbl.",
+    ),
+    FormulaSpec(
+        key="hb_griffith_friccion", topic="multifasico", step="hb_gradiente",
+        label="Gradiente por fricción en flujo burbuja (Griffith)",
+        expression="(dP/dz)_fric = f · ρ_L · v_L² / (2 · g_c · d · 144)",
+        units="psi/ft",
+        symbols={
+            "f": "Factor de fricción de Moody [-]",
+            "ρ_L": "Densidad del líquido [lb/ft³]",
+            "v_L": "Velocidad real del líquido [ft/s]",
+            "g_c": "32,174 lbm·ft/(lbf·s²)",
+            "d": "Diámetro interno [ft]",
+        },
+        reference="Brown y Beggs (1977), Vol. 1, ec. 2.350 (pág. 131)",
+        module="bes.core.hagedorn_brown",
+    ),
+    FormulaSpec(
+        key="hb_gradiente_total", topic="multifasico", step="hb_gradiente",
+        label="Gradiente total de Hagedorn y Brown",
+        expression="(dP/dz) = (dP/dz)_elev + (dP/dz)_fric", units="psi/ft",
+        symbols={
+            "(dP/dz)_elev": "Gradiente por elevación [psi/ft]",
+            "(dP/dz)_fric": "Gradiente por fricción [psi/ft]",
+        },
+        reference="Beggs (2003), ec. A-1 (pág. 191)",
+        module="bes.core.hagedorn_brown",
     ),
     FormulaSpec(
         key="pip_sg_fondo", topic="multifasico", step="pip",

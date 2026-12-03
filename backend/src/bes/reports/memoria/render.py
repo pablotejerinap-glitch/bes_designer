@@ -269,7 +269,8 @@ def bloque_pip(r: dict, pwf: float):
                  f"&nbsp;({len(tt)} tramos de {n(Dp/len(tt),2)} ft, mismas ecuaciones que en el anular)",
                  n(s["p_discharge"], 3), "psi"),
               tabla([(str(i), n(x["z0"], 0) + " → " + n(x["z1"], 0), n(x["p0"], 2), n(x["rho"], 4),
-                      n(x["grad"], 6), n(x["p1"], 2), "P&amp;C" if x["metodo"] == "poettmann_carpenter" else "monofásico")
+                      n(x["grad"], 6), n(x["p1"], 2),
+                      {"poettmann_carpenter": "P&amp;C", "hagedorn_brown": "H&amp;B"}.get(x["metodo"], "monofásico"))
                      for i, x in enumerate(tt, 1) if i % 5 == 0 or i == 1],
                     ["#", "profundidad [ft]", "P<sub>i</sub> [psi]", "ρ<sub>m</sub> [lb/ft³]", "dP/dz [psi/ft]",
                      "P<sub>i+1</sub> [psi]", "método"], "lad")]

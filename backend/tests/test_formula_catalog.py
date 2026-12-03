@@ -221,8 +221,11 @@ class TestElCatalogoSeEnumeraSinCorrerNada:
             "pwf_fetkovich", "pwf_lineal", "pwf_vogel_bifasico", "pwf_vogel_recta",
         ]
 
-    def test_estan_las_tres_correlaciones_de_friccion(self):
-        """Una multifásica y DOS monofásicas.
+    def test_estan_las_cuatro_correlaciones_de_friccion(self):
+        """DOS multifásicas y DOS monofásicas.
+
+        Hagedorn-Brown se sumó en dic-2026, a pedido de Pablo y del tutor: a
+        diferencia de Poettmann-Carpenter mide el hold-up.
 
         Enumerarlas todas es el punto del catálogo: la traza de una corrida
         sólo muestra la rama que ese pozo ejecutó, y con tres alternativas para
@@ -235,6 +238,7 @@ class TestElCatalogoSeEnumeraSinCorrerNada:
         assert fric == [
             "friccion_darcy_weisbach",
             "friccion_hazen_williams",
+            "friccion_hb",
             "friccion_pc",
         ]
 

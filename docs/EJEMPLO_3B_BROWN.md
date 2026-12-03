@@ -122,6 +122,21 @@ descarga 873 b/d a 1300 psi.
 
 Corrida completa de `complete_gas_design()`, sin pasarle ningún valor intermedio:
 
+> **Actualizado dic-2026.** La tabla de abajo es de una versión anterior de
+> P&C. Con el motor actual y la D-40 fija (`tests/test_integration.py::TestExample3BBrown`):
+>
+> | | Libro | P&C (default) | Hagedorn-Brown |
+> |---|---:|---:|---:|
+> | Presión de descarga | 1300 psi | 1558 (+19,8 %) | **1429 (+9,9 %)** |
+> | Etapas | 209 | 239 | 223 |
+> | HP | 27 | 31,7 | 29,0 |
+>
+> Con H&B (el método del libro) el desvío se reduce a la mitad. El residuo lo
+> pone el PVT: por encima de ~700 psia manda la cota H_L ≥ λ_L y el gradiente
+> es el de la mezcla sin resbalamiento con PVT de Standing.
+
+Versión anterior (histórica):
+
 | | Libro | App | Dif |
 |---|---:|---:|---:|
 | PIP | 500 psi | 500 | exacto |

@@ -426,8 +426,15 @@ _PC_SEGMENTS = 30
 #: Cómo se lee cada método en un mensaje.
 _NOMBRE_METODO = {
     "poettmann_carpenter": "Poettmann-Carpenter (multifásico)",
+    "hagedorn_brown": "Hagedorn-Brown (multifásico)",
     "hazen_williams": "Hazen-Williams (monofásico)",
+    "darcy_weisbach": "Darcy-Weisbach (monofásico)",
 }
+
+#: Las correlaciones que tratan a la corriente como mezcla gas-líquido. La
+#: física decide entre «multifásico» y «monofásico», no entre dos multifásicas:
+#: elegir Hagedorn-Brown donde la física pide multifásico NO es contradecirla.
+_MULTIFASICOS = frozenset({"poettmann_carpenter", "hagedorn_brown"})
 
 
 def _aviso_metodo_forzado(
@@ -453,7 +460,7 @@ def _aviso_metodo_forzado(
     Returns:
         El aviso, listo para ``DesignResult.warnings``.
     """
-    if elegido == "hazen_williams":
+    if elegido not in _MULTIFASICOS:
         return (
             f"Se eligió {_NOMBRE_METODO[elegido]} para la pérdida de carga, "
             f"pero en la admisión hay {free_gas_fraction:.1%} de gas libre "
@@ -581,6 +588,77 @@ def _friction_loss_poettmann_carpenter(
         "pc_mixture_velocity_top_ft_s": comps_top.get("mixture_velocity", 0.0),
         "pc_mixture_velocity_bottom_ft_s": comps_bottom.get("mixture_velocity", 0.0),
         "pc_segments": n_segments,
+    }
+
+
+def _friction_loss_hagedorn_brown(
+    fluid: Fluid,
+    well: WellGeometry,
+    surface: SurfaceConditions,
+    objectives: DesignObjectives,
+    pump_depth: float,
+    sg: float,
+    bottom_temp_f: float,
+    n_segments: int = _PC_SEGMENTS,
+) -> tuple[float, dict]:
+    """Fricción en el tubing por Hagedorn y Brown, en pies de líquido producido.
+
+    El mismo recorrido que :func:`_friction_loss_poettmann_carpenter` —del
+    cabezal hacia abajo, en ``n_segments`` tramos, predictor sobre la presión
+    del punto medio— con el gradiente de
+    :func:`bes.core.multiphase.hagedorn_brown_components`. Se acumula **sólo
+    el término de fricción** para el TDH, por la misma razón: la elevación
+    vertical ya representa la columna. La presión, en cambio, avanza con el
+    gradiente **completo**, que en Hagedorn y Brown lleva la densidad con
+    resbalamiento.
+
+    Returns:
+        ``(fricción_ft, diagnósticos)``. Los diagnósticos llevan prefijo
+        ``hb_`` e incluyen la presión y temperatura del primer tramo, para que
+        la traza publique la cadena en ese punto.
+    """
+    from bes.core.multiphase import hagedorn_brown_components
+
+    def grad_at(p: float, t: float) -> dict:
+        return hagedorn_brown_components(
+            q_liq=objectives.target_flow_rate, wc=fluid.water_cut, gor=fluid.gor,
+            gas_sg=fluid.gas_sg, oil_api=fluid.oil_api, water_sg=fluid.water_sg,
+            p=max(p, 14.7), t=t, pipe_id=well.tubing_id, angle=90.0,
+        )
+
+    dz = pump_depth / n_segments
+    p = max(surface.wellhead_pressure_required, 14.7)
+    p_start = p
+    friction_psi = 0.0
+    top: dict = {}
+    bottom: dict = {}
+    p1 = t1 = 0.0
+    fuera: list[str] = []
+
+    for i in range(n_segments):
+        t_mid = temp_at_depth(well, (i + 0.5) * dz, bottom_temp_f)
+        pred = grad_at(p, t_mid)
+        p_mid = p + pred["total"] * dz * 0.5
+        comps = grad_at(p_mid, t_mid)
+        friction_psi += comps["friction"] * dz
+        p += comps["total"] * dz
+        fuera.extend(comps["fuera_de_lamina"])
+        if i == 0:
+            top, p1, t1 = comps, max(p_mid, 14.7), t_mid
+        bottom = comps
+
+    return friction_psi * 2.31 / sg, {
+        "hb_wellhead_pressure_psia": p_start,
+        "hb_pump_discharge_pressure_psia": p,
+        "hb_friction_psi": friction_psi,
+        "hb_friction_gradient_top_psi_ft": top.get("friction", 0.0),
+        "hb_friction_gradient_bottom_psi_ft": bottom.get("friction", 0.0),
+        "hb_holdup_top": top.get("holdup", 0.0),
+        "hb_holdup_bottom": bottom.get("holdup", 0.0),
+        "hb_segments": n_segments,
+        "hb_tramo1_p_psia": p1,
+        "hb_tramo1_t_f": t1,
+        "hb_fuera_de_lamina": fuera,
     }
 
 
@@ -876,7 +954,7 @@ def calculate_tdh(
             )
     metodo = elegido or metodo_fisica
     avisos_metodo: list[str] = []
-    if elegido is not None and elegido != metodo_fisica:
+    if elegido is not None and (elegido in _MULTIFASICOS) != (metodo_fisica in _MULTIFASICOS):
         avisos_metodo.append(_aviso_metodo_forzado(
             elegido, metodo_fisica, free_gas_fraction, threshold
         ))
@@ -941,6 +1019,52 @@ def calculate_tdh(
                   f"el cabezal, donde el gas ya se expandió."
             ),
         )
+    elif metodo == "hagedorn_brown":
+        friction_method = "hagedorn_brown"
+        tubing_friction, extra = _friction_loss_hagedorn_brown(
+            fluid=fluid,
+            well=well,
+            surface=surface,
+            objectives=objectives,
+            pump_depth=pump_depth,
+            sg=sg,
+            bottom_temp_f=reservoir.reservoir_temp,
+        )
+        # La cadena completa de H&B en el PRIMER tramo del tubing (el del
+        # cabezal), con la presión y temperatura con que se lo evaluó. Un solo
+        # punto y no los treinta: todos resuelven la misma cadena.
+        from bes.core.multiphase import hagedorn_brown_trace
+        for f in hagedorn_brown_trace(
+            q_liq=objectives.target_flow_rate, wc=fluid.water_cut, gor=fluid.gor,
+            oil_api=fluid.oil_api, gas_sg=fluid.gas_sg, water_sg=fluid.water_sg,
+            pipe_id=well.tubing_id, p=extra["hb_tramo1_p_psia"],
+            t=extra["hb_tramo1_t_f"],
+        ):
+            trace.items.append(Formula(**f))
+        grad_fric_medio = (
+            extra["hb_friction_psi"] / pump_depth if pump_depth > 0 else 0.0
+        )
+        trace.add(
+            "friccion_hb",
+            {"(dP/dz)_fricción": grad_fric_medio, "L": pump_depth, "SG": sg},
+            tubing_friction,
+            context=(
+                "Hagedorn-Brown elegido a mano en el formulario. "
+                f"El gradiente es el promedio del recorrido: se integró en "
+                f"{extra['hb_segments']} tramos, y va de "
+                f"{extra['hb_friction_gradient_bottom_psi_ft']:.5f} psi/ft en la "
+                f"bomba a {extra['hb_friction_gradient_top_psi_ft']:.5f} psi/ft "
+                f"en el cabezal. La cadena de arriba es la del primer tramo "
+                f"({extra['hb_tramo1_p_psia']:,.1f} psia, "
+                f"{extra['hb_tramo1_t_f']:.1f} °F)."
+            ),
+        )
+        if extra["hb_fuera_de_lamina"]:
+            avisos_metodo.append(
+                "Hagedorn-Brown: en algún tramo del tubing una de las láminas se "
+                "leyó fuera de su rango impreso y se tomó el valor del extremo ("
+                + "; ".join(sorted(set(extra["hb_fuera_de_lamina"]))) + ")."
+            )
     else:
         # --- Rama monofásica: Hazen-Williams o Darcy-Weisbach --------------
         #

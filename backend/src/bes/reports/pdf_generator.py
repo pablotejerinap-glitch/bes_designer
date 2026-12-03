@@ -73,7 +73,9 @@ _SIN = "No ingresado"
 # Etiquetas del selector de pérdidas de carga (DesignObjectives.pressure_loss_method).
 _METODO_PERDIDAS = {
     "poettmann_carpenter": "Poettmann-Carpenter (elegido)",
+    "hagedorn_brown": "Hagedorn-Brown (elegido)",
     "hazen_williams": "Hazen-Williams (elegido)",
+    "darcy_weisbach": "Darcy-Weisbach (elegido)",
 }
 
 

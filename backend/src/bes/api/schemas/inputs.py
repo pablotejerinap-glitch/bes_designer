@@ -182,11 +182,16 @@ class ObjectivesSchema(BaseModel):
     )
     design_life_years: float = Field(..., gt=0, description="Vida de diseño [años]")
     use_vsd: bool
-    pressure_loss_method: Literal["poettmann_carpenter", "hazen_williams"] | None = Field(
+    pressure_loss_method: Literal[
+        "poettmann_carpenter", "hagedorn_brown", "hazen_williams", "darcy_weisbach",
+    ] | None = Field(
         None,
         description="Correlación con la que se calcula la pérdida de carga por "
                     "fricción en el tubing. Vacío = la decide la fracción de gas "
-                    "libre en la admisión. 'poettmann_carpenter' sólo es "
+                    "libre en la admisión. 'hagedorn_brown' (Hagedorn y Brown "
+                    "modificado, con hold-up) y 'poettmann_carpenter' son "
+                    "multifásicas y son las únicas que admite el método de gas "
+                    "paso a paso. 'poettmann_carpenter' sólo es "
                     "aplicable a tubing de 2, 2½ y 3 pulg (OD 2 3/8, 2 7/8 y "
                     "3 1/2 in): con otra cañería el diseño falla. Los otros "
                     "tres límites del método —menos de 5 cp, RGL menor a "

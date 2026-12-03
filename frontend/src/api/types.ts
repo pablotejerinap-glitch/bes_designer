@@ -10,7 +10,11 @@ export type DriveMechanism =
   | "combination";
 /** Correlación de pérdida de carga en el tubing. `null` = la decide la
  *  fracción de gas libre en la admisión (comportamiento histórico). */
-export type PressureLossMethod = "poettmann_carpenter" | "hazen_williams";
+export type PressureLossMethod =
+  | "poettmann_carpenter"
+  | "hagedorn_brown"
+  | "hazen_williams"
+  | "darcy_weisbach";
 
 export interface ReservoirInput {
   static_pressure: number;
@@ -113,7 +117,8 @@ export interface ObjectivesInput {
   design_life_years: number;
   use_vsd: boolean;
   /** Correlación de pérdida de carga en tubing. Vacío = la decide la fracción
-   *  de gas libre. "poettmann_carpenter" exige tubing de 2, 2½ o 3 pulg. */
+   *  de gas libre. "poettmann_carpenter" exige tubing de 2, 2½ o 3 pulg. El
+   *  método de gas paso a paso sólo admite las multifásicas (P&C y H&B). */
   pressure_loss_method?: PressureLossMethod | null;
   /** Frecuencia de operación [Hz]. Vacío = frecuencia de red. Sólo con use_vsd. */
   design_frequency_hz?: number | null;
@@ -338,7 +343,7 @@ export interface DesignResult {
   operating_frequency: number;
   gip_fraction: number;
   /** Correlación usada para la pérdida de carga en el tubing. */
-  friction_method: "hazen_williams" | "poettmann_carpenter";
+  friction_method: "hazen_williams" | "darcy_weisbach" | "poettmann_carpenter" | "hagedorn_brown";
   /** Umbral de gas libre que decidió esa elección [0-1]. */
   gas_fraction_threshold: number;
   warnings: string[];

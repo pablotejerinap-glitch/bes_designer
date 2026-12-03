@@ -156,9 +156,14 @@ function RecPanel({
     ["TDH", `${Math.round(d.total_head_required)} ft`],
     [
       "Pérdida de carga en tubing",
-      d.friction_method === "poettmann_carpenter"
-        ? `Poettmann-Carpenter (gas en la admisión ${(d.gip_fraction * 100).toFixed(0)} % > ${(d.gas_fraction_threshold * 100).toFixed(0)} %)`
-        : `Hazen-Williams (gas en la admisión ${(d.gip_fraction * 100).toFixed(0)} % < ${(d.gas_fraction_threshold * 100).toFixed(0)} %)`,
+      `${
+        {
+          poettmann_carpenter: "Poettmann-Carpenter",
+          hagedorn_brown: "Hagedorn-Brown",
+          hazen_williams: "Hazen-Williams",
+          darcy_weisbach: "Darcy-Weisbach",
+        }[d.friction_method] ?? d.friction_method
+      } (gas en la admisión ${(d.gip_fraction * 100).toFixed(0)} %, umbral ${(d.gas_fraction_threshold * 100).toFixed(0)} %)`,
     ],
     ["Profundidad de asentamiento", `${Math.round(d.pump_setting_depth)} ft`],
     ["Presión de admisión (PIP)", `${Math.round(d.intake_pressure)} psi`],

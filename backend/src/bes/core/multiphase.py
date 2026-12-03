@@ -1,18 +1,24 @@
 """
-Pérdida de carga en flujo multifásico — método de Poettmann & Carpenter (1952).
+Pérdida de carga en flujo multifásico — Poettmann & Carpenter y Hagedorn & Brown.
 
 Este módulo calcula cómo varía la presión del fluido a lo largo del pozo cuando
-por la cañería circula una mezcla de líquido y gas. Es la única correlación
-multifásica del simulador: todas las pérdidas de carga se calculan por
-Poettmann & Carpenter.
+por la cañería circula una mezcla de líquido y gas. Tiene dos correlaciones
+multifásicas, que se eligen con ``method``:
+
+- **Poettmann & Carpenter (1952)** — mezcla homogénea, sin resbalamiento. Es el
+  default: si nadie elige, el motor se comporta como siempre.
+- **Hagedorn & Brown modificado** — mide el hold-up con tres láminas, así que
+  la columna pesa lo que pesa de verdad. La cuenta vive en
+  :mod:`bes.core.hagedorn_brown`; acá se le arma el PVT del punto.
 
 Contenido
 ---------
-1. Gradiente de presión en un punto   ->  poettmann_carpenter_components()
-2. Integración del gradiente          ->  pressure_traverse()
-3. Presión en la admisión de la bomba ->  calculate_pip()
-4. Presión en la descarga de la bomba ->  calculate_discharge_pressure()
-5. Envelope de aplicabilidad          ->  poettmann_carpenter_applicability()
+1.  Gradiente de P&C en un punto        ->  poettmann_carpenter_components()
+1b. Gradiente de H&B en un punto        ->  hagedorn_brown_components()
+2.  Integración del gradiente           ->  pressure_traverse(method=...)
+3.  Presión en la admisión de la bomba  ->  calculate_pip()
+4.  Presión en la descarga de la bomba  ->  calculate_discharge_pressure(method=...)
+5.  Envelope de aplicabilidad de P&C    ->  poettmann_carpenter_applicability()
 
 Referencias
 -----------
@@ -22,6 +28,7 @@ Brown, K.E. y Beggs, H.D. (1977). "The Technology of Artificial Lift Methods",
     Vol. 1, Sección 2.3322: ec. 2.34 y Fig. 2.36 (factor de Poettmann & Carpenter).
 Brown, K.E. (1980). "The Technology of Artificial Lift Methods", Vol. 2b,
     Sección 4.532 (cálculo de PIP y presión de descarga).
+Hagedorn y Brown: ver las referencias de :mod:`bes.core.hagedorn_brown`.
 
 Unidades (todas las cuentas internas)
 -------------------------------------
@@ -184,10 +191,11 @@ def poettmann_carpenter_components(
     elevación del otro. El error que eso introduce no está acotado por ninguna
     fuente del proyecto.
 
-    La salida correcta sería Hagedorn & Brown, que Beggs presenta en la página
-    siguiente justamente porque sí mide hold-up. Queda fuera del alcance: cambiar
-    la correlación del tubing mueve el PIP, la presión de descarga y el TDH de
-    todos los casos con gas, incluido el #3B ya validado contra el impreso.
+    La salida correcta es Hagedorn & Brown, que Beggs presenta en la página
+    siguiente justamente porque sí mide hold-up. Desde dic-2026 está disponible
+    (:func:`hagedorn_brown_components`, ``method="hagedorn_brown"``), pero NO es
+    el default: cambiar la correlación por defecto movería el PIP, la presión de
+    descarga y el TDH de todos los casos con gas ya calculados. Se elige a mano.
 
     Args:
         q_liq: Caudal bruto de líquido en superficie [STB/d].
@@ -292,6 +300,93 @@ def poettmann_carpenter_gradient(
 
 
 # ===========================================================================
+# 1b. GRADIENTE DE PRESIÓN — Hagedorn y Brown modificado
+# ===========================================================================
+
+#: Las dos correlaciones multifásicas del proyecto. Las dos recorren el tubing
+#: con un gradiente de mezcla; Hazen-Williams y Darcy-Weisbach son monofásicas.
+METODOS_MULTIFASICOS: tuple[str, ...] = ("poettmann_carpenter", "hagedorn_brown")
+
+
+def hagedorn_brown_components(
+    q_liq: float,
+    wc: float,
+    gor: float,
+    gas_sg: float,
+    oil_api: float,
+    water_sg: float,
+    p: float,
+    t: float,
+    pipe_id: float,
+    angle: float = 90.0,
+) -> dict:
+    """Gradiente de Hagedorn y Brown en un punto, con el PVT del motor.
+
+    Arma las propiedades que pide el método a la presión y temperatura del
+    punto y delega la cuenta en
+    :func:`bes.core.hagedorn_brown.gradiente_hagedorn_brown`. Los argumentos son
+    los mismos que los de :func:`poettmann_carpenter_components`, para que el
+    resto del motor pueda elegir una u otra sin cambiar la llamada.
+
+    Propiedades del líquido (Brown Vol. 1, §2.2552, ecs. 2.294 a 2.296)
+    --------------------------------------------------------------------
+        ρ_L = ρ_o·F_o + ρ_w·F_w
+        μ_L = μ_o·F_o + μ_w·F_w
+        σ_L = σ_o·F_o + σ_w·F_w
+
+    con F_o = 1 − WC y F_w = WC, la misma ponderación que ya usa el motor para
+    ρ_L en Poettmann y Carpenter. μ_o sale de las láminas 4L de Brown (PVT del
+    proyecto), μ_w de Brill y Beggs, σ_o y σ_w de Beggs (2003) ecs. 3-92 a 3-99,
+    y μ_g de Lee et al. (ec. 3-90).
+
+    Returns:
+        El dict de ``gradiente_hagedorn_brown`` más el área, el diámetro en ft,
+        el corte de agua y las propiedades de cada fase, para la traza.
+    """
+    from bes.core.hagedorn_brown import (
+        gradiente_hagedorn_brown, tension_superficial_agua,
+        tension_superficial_petroleo, viscosidad_gas_lee,
+    )
+    from bes.core.pvt import gas_z_factor
+
+    if q_liq <= 0:
+        raise ValueError(f"q_liq must be > 0, got {q_liq}")
+    if pipe_id <= 0:
+        raise ValueError(f"pipe_id must be > 0, got {pipe_id}")
+
+    p = max(p, 14.7)
+    fluid = _make_fluid(oil_api, wc, gor, gas_sg, water_sg, p)
+    props = fluid_properties_at_conditions(fluid, p, t)
+
+    rho_l = props["oil_density"] * (1.0 - wc) + props["water_density"] * wc
+    rho_g = props["gas_density"]
+    mu_o = props["mu_oil"]
+    mu_w = water_viscosity(t)
+    mu_l = mu_o * (1.0 - wc) + mu_w * wc
+    z = gas_z_factor(p, t, gas_sg)
+    mu_g = viscosidad_gas_lee(gas_sg, t, p, z)
+    sig_o = tension_superficial_petroleo(oil_api, t, p)
+    sig_w = tension_superficial_agua(t, p)
+    sigma = sig_o * (1.0 - wc) + sig_w * wc
+
+    area = _pipe_area(pipe_id)
+    vsl, vsg = _superficial_velocities(q_liq, wc, gor, props, area)
+    r = gradiente_hagedorn_brown(
+        v_sl=vsl, v_sg=vsg, rho_l=rho_l, rho_g=rho_g, mu_l=mu_l, mu_g=mu_g,
+        sigma=sigma, d_in=pipe_id, p_psia=p, angle=angle,
+    )
+    return {
+        **r, "area_ft2": area, "pipe_id_in": pipe_id, "wc": wc, "z": z,
+        "rho_o": props["oil_density"], "rho_w": props["water_density"],
+        "mu_o": mu_o, "mu_w": mu_w, "sigma_o": sig_o, "sigma_w": sig_w,
+        "temperature_f": t, "angle_deg": angle,
+        # Mismos nombres que P&C, para quien consuma uno u otro sin distinguir.
+        "mixture_density": r["rho_s"], "mixture_velocity": r["v_m"],
+        "liquid_holdup_noslip": r["holdup_noslip"],
+    }
+
+
+# ===========================================================================
 # 2. INTEGRACIÓN DEL GRADIENTE A LO LARGO DEL POZO
 # ===========================================================================
 
@@ -384,8 +479,17 @@ def gradiente_del_recorrido(
     t: float,
     pipe_id: float,
     angle: float = 90.0,
+    method: str | None = None,
 ) -> tuple[float, dict]:
     """Gradiente de presión del recorrido, con el método que corresponda.
+
+    **Con ``method="hagedorn_brown"`` se usa Hagedorn y Brown y nada más.** Es
+    un método completo: con poco o ningún gas cae solo en flujo burbuja
+    (Griffith), y sin gas libre da H_L = 1 y el gradiente de una sola fase
+    líquida. No hace falta el fusible de abajo.
+
+    Sin método elegido (``None``, el default) o con Poettmann y Carpenter, el
+    comportamiento es el de siempre:
 
     **El fusible es el GAS LIBRE.** Poettmann & Carpenter correlaciona una
     mezcla gas-líquido; lo que la hace multifásica es la presencia de una fase
@@ -408,10 +512,19 @@ def gradiente_del_recorrido(
         t: Temperatura del punto [°F].
         pipe_id: Diámetro interno del conducto [in].
         angle: Inclinación respecto de la horizontal [°].
+        method: ``"hagedorn_brown"``, ``"poettmann_carpenter"`` o ``None``.
 
     Returns:
         ``(gradiente_total_psi_ft, diagnostico)``.
     """
+    if method == "hagedorn_brown":
+        hb = hagedorn_brown_components(
+            q_liq=q_liq, wc=fluid.water_cut, gor=fluid.gor, gas_sg=fluid.gas_sg,
+            oil_api=fluid.oil_api, water_sg=fluid.water_sg, p=max(p, 14.7), t=t,
+            pipe_id=pipe_id, angle=angle,
+        )
+        return hb["total"], {**hb, "metodo": "hagedorn_brown"}
+
     comps = poettmann_carpenter_components(
         q_liq=q_liq, wc=fluid.water_cut, gor=fluid.gor, gas_sg=fluid.gas_sg,
         oil_api=fluid.oil_api, water_sg=fluid.water_sg, p=max(p, 14.7), t=t,
@@ -470,8 +583,14 @@ def pressure_traverse(
     t_start: float,
     t_end: float,
     n_segments: int = 50,
+    method: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Integra el gradiente de presión entre dos profundidades.
+
+    ``method`` elige la correlación del gradiente (ver
+    :func:`gradiente_del_recorrido`): ``"hagedorn_brown"``,
+    ``"poettmann_carpenter"`` o ``None`` (default, el comportamiento histórico:
+    Poettmann y Carpenter con gas libre, monofásico sin él).
 
     El gradiente no es constante: depende de la presión, que es justamente lo
     que se busca. Por eso el tramo se divide en *n_segments* segmentos y en cada
@@ -529,6 +648,7 @@ def pressure_traverse(
                 t=t_mid,
                 pipe_id=pipe_id,
                 angle=90.0,
+                method=method,
             )
             dp = grad * dz
             p_calc = pressures[i] - dp if going_up else pressures[i] + dp
@@ -601,11 +721,16 @@ def calculate_discharge_pressure(
     target_rate: float,
     t_pump: float,
     t_wellhead: float,
+    method: str | None = None,
 ) -> float:
     """Presión que la bomba debe entregar a la descarga.
 
     Se arranca en la boca de pozo, con la presión de cabeza conocida, y se baja
     por el tubing hasta la profundidad de la bomba (Brown Vol. 2b, §4.532).
+
+    ``method`` es la correlación del recorrido: ``"hagedorn_brown"``,
+    ``"poettmann_carpenter"`` o ``None`` (default, sin cambios respecto de antes
+    de que se pudiera elegir).
 
     Args:
         fluid: Fluido.
@@ -629,6 +754,7 @@ def calculate_discharge_pressure(
         t_start=t_wellhead,
         t_end=t_pump,
         n_segments=50,
+        method=method,
     )
     return float(pressures[-1])
 
@@ -850,6 +976,130 @@ def poettmann_carpenter_trace(
             if c["total"] > 0 else ""
         ),
     )
+    return trace.as_list()
+
+
+def hagedorn_brown_trace(
+    q_liq: float,
+    wc: float,
+    gor: float,
+    oil_api: float,
+    gas_sg: float,
+    water_sg: float,
+    pipe_id: float,
+    p: float,
+    t: float,
+    angle: float = 90.0,
+) -> list[dict]:
+    """La cadena completa de Hagedorn y Brown en un punto, paso por paso.
+
+    Mismo patrón que :func:`poettmann_carpenter_trace`: **no recalcula nada**,
+    llama a :func:`hagedorn_brown_components` y publica sus intermedios. Emite
+    la rama que el punto ejecutó: Hagedorn y Brown con las tres láminas, o
+    Griffith si el flujo es burbuja.
+
+    Returns:
+        Lista de dicts de :class:`bes.core.formulas.Formula`.
+    """
+    from bes.core.formulas import FormulaTrace
+    from bes.core.hagedorn_brown import GRIFFITH_VS_FT_S, RUGOSIDAD_FT
+
+    c = hagedorn_brown_components(
+        q_liq=q_liq, wc=wc, gor=gor, gas_sg=gas_sg, oil_api=oil_api,
+        water_sg=water_sg, p=p, t=t, pipe_id=pipe_id, angle=angle,
+    )
+    props = fluid_properties_at_conditions(
+        _make_fluid(oil_api, wc, gor, gas_sg, water_sg, max(p, 14.7)), max(p, 14.7), t
+    )
+    q_oil_sc = q_liq * (1.0 - wc)
+    q_liq_res = q_oil_sc * props["bo"] + q_liq * wc * props["bw"]
+    q_gas_res = q_oil_sc * max(gor - props["rs"], 0.0) * props["bg"]
+    fo, fw = 1.0 - wc, wc
+
+    trace = FormulaTrace()
+    trace.add("hb_densidad_liquido",
+              {"ρ_o": c["rho_o"], "F_o": fo, "ρ_w": c["rho_w"], "F_w": fw}, c["rho_l"])
+    trace.add("hb_viscosidad_liquido",
+              {"μ_o": c["mu_o"], "F_o": fo, "μ_w": c["mu_w"], "F_w": fw}, c["mu_l"])
+    trace.add("hb_tension_petroleo", {"p": c["p_psia"]}, c["sigma_o"],
+              context=f"σ_T a {t:.1f} °F y {oil_api:.1f} °API.")
+    trace.add("hb_tension_agua", {"T": t}, c["sigma_w"])
+    trace.add("hb_tension_liquido",
+              {"σ_o": c["sigma_o"], "F_o": fo, "σ_w": c["sigma_w"], "F_w": fw}, c["sigma"])
+    trace.add("hb_viscosidad_gas", {}, c["mu_g"], substitute=False,
+              context=f"γ_g = {gas_sg}, T = {t + 460.0:.1f} °R, p = {c['p_psia']:.1f} psia, "
+                      f"z = {c['z']:.4f}.")
+    trace.add("pc_area", {"d": pipe_id}, c["area_ft2"])
+    trace.add("pc_q_liquido_fondo",
+              {"q_o": q_oil_sc, "Bo": props["bo"], "q_w": q_liq * wc, "Bw": props["bw"]},
+              q_liq_res)
+    trace.add("pc_q_gas_fondo",
+              {"q_o": q_oil_sc, "GOR": gor, "Rs": props["rs"], "Bg": props["bg"]}, q_gas_res)
+    trace.add("pc_velocidad_superficial", {"q_fondo": q_liq_res, "A": c["area_ft2"]},
+              c["v_sl"], label="Velocidad superficial del líquido")
+    trace.add("pc_velocidad_superficial", {"q_fondo": q_gas_res, "A": c["area_ft2"]},
+              c["v_sg"], label="Velocidad superficial del gas")
+    trace.add("pc_holdup_sin_deslizamiento", {"v_sl": c["v_sl"], "v_m": c["v_m"]},
+              c["holdup_noslip"])
+    burbuja = c["regimen"] == "burbuja"
+    trace.add("hb_limite_burbuja", {"v_m": c["v_m"], "d": c["d_ft"]}, c["lb"],
+              context=(f"v_sg/v_m = {c['v_sg'] / c['v_m']:.4f} "
+                       + ("< L_B: flujo burbuja, se usa Griffith." if burbuja
+                          else "≥ L_B: no es burbuja, se usan las láminas de Hagedorn y Brown.")))
+
+    if burbuja:
+        trace.add("hb_griffith_holdup",
+                  {"v_m": c["v_m"], "v_sg": c["v_sg"], "v_s": GRIFFITH_VS_FT_S}, 1.0 - c["holdup"],
+                  context=f"H_L = 1 − H_g = {c['holdup']:.4f}.")
+        trace.add("hb_densidad_resbalamiento",
+                  {"ρ_L": c["rho_l"], "H_L": c["holdup"], "ρ_g": c["rho_g"]}, c["rho_s"])
+        trace.add("hb_griffith_reynolds",
+                  {"ρ_L": c["rho_l"], "d": c["d_ft"], "v_L": c["v_liquido"], "μ_L": c["mu_l"]},
+                  c["reynolds"])
+        trace.add("hb_factor_friccion",
+                  {"ε": RUGOSIDAD_FT, "d": c["d_ft"], "N_Re": c["reynolds"]}, c["friction_factor"])
+        trace.add("hb_gradiente_elevacion", {"ρ_s": c["rho_s"], "θ": angle}, c["gravity"])
+        trace.add("hb_griffith_friccion",
+                  {"f": c["friction_factor"], "ρ_L": c["rho_l"], "v_L": c["v_liquido"],
+                   "g_c": 32.174, "d": c["d_ft"]}, c["friction"])
+    else:
+        trace.add("hb_n_lv", {"v_sL": c["v_sl"], "ρ_L": c["rho_l"], "σ": c["sigma"]}, c["n_lv"])
+        trace.add("hb_n_gv", {"v_sg": c["v_sg"], "ρ_L": c["rho_l"], "σ": c["sigma"]}, c["n_gv"])
+        trace.add("hb_n_d", {"d": c["d_ft"], "ρ_L": c["rho_l"], "σ": c["sigma"]}, c["n_d"])
+        trace.add("hb_n_l", {"μ_L": c["mu_l"], "ρ_L": c["rho_l"], "σ": c["sigma"]}, c["n_l"])
+        fuera = c["fuera_de_lamina"]
+        trace.add("hb_cnl", {"N_L": c["n_l"]}, c["cnl"],
+                  context=("Fuera de la lámina: se tomó el extremo."
+                           if any(s.startswith("CN_L") for s in fuera) else ""))
+        trace.add("hb_x_h", {"N_LV": c["n_lv"], "N_GV": c["n_gv"], "p": c["p_psia"],
+                             "p_a": 14.7, "CN_L": c["cnl"], "N_D": c["n_d"]}, c["x_h"])
+        trace.add("hb_hl_psi", {"X_H": c["x_h"]}, c["hl_psi"],
+                  context=("Fuera de la lámina: se tomó el extremo."
+                           if any(s.startswith("H_L") for s in fuera) else ""))
+        trace.add("hb_x_psi", {"N_GV": c["n_gv"], "N_L": c["n_l"], "N_D": c["n_d"]}, c["x_psi"])
+        trace.add("hb_psi", {"X_ψ": c["x_psi"]}, c["psi"],
+                  context=("Fuera de la lámina: se tomó el extremo."
+                           if any(s.startswith("ψ") for s in fuera) else ""))
+        trace.add("hb_holdup", {"ψ": c["psi"], "H_L/ψ": c["hl_psi"], "λ_L": c["holdup_noslip"]},
+                  c["holdup"],
+                  context=("La lámina daba menos que λ_L: se adopta λ_L."
+                           if c["holdup_acotado"] else ""))
+        trace.add("hb_densidad_resbalamiento",
+                  {"ρ_L": c["rho_l"], "H_L": c["holdup"], "ρ_g": c["rho_g"]}, c["rho_s"])
+        trace.add("hb_densidad_sin_resbalamiento",
+                  {"ρ_L": c["rho_l"], "λ_L": c["holdup_noslip"], "ρ_g": c["rho_g"]}, c["rho_n"])
+        trace.add("hb_viscosidad_mezcla",
+                  {"μ_L": c["mu_l"], "H_L": c["holdup"], "μ_g": c["mu_g"]}, c["mu_s"])
+        trace.add("hb_reynolds", {"ρ_n": c["rho_n"], "v_m": c["v_m"], "d": c["d_ft"],
+                                  "μ_s": c["mu_s"]}, c["reynolds"])
+        trace.add("hb_factor_friccion",
+                  {"ε": RUGOSIDAD_FT, "d": c["d_ft"], "N_Re": c["reynolds"]}, c["friction_factor"])
+        trace.add("hb_gradiente_elevacion", {"ρ_s": c["rho_s"], "θ": angle}, c["gravity"])
+        trace.add("hb_gradiente_friccion",
+                  {"f": c["friction_factor"], "ρ_n": c["rho_n"], "v_m": c["v_m"],
+                   "g_c": 32.174, "d": c["d_ft"], "ρ_s": c["rho_s"]}, c["friction"])
+    trace.add("hb_gradiente_total",
+              {"(dP/dz)_elev": c["gravity"], "(dP/dz)_fric": c["friction"]}, c["total"])
     return trace.as_list()
 
 
